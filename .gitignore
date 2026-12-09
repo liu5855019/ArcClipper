@@ -1,0 +1,25 @@
+### Example user template template
+### Example user template
+
+# IntelliJ project files
+
+output
+runs
+cache
+__pycache__
+.ruff_cache
+.vscode
+
+# src/resources/video/lzy/*
+
+*.mp4
+config_loader/__pycache__/config.cpython-313.pyc
+*_openvino_model
+test
+.venv
+.scratch
+
+# PyInstaller 产物
+/packaging/build/
+/packaging/dist/
+settings.json

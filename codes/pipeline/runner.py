@@ -1,0 +1,626 @@
+# codes/pipeline/runner.py
+# 把一长串处理步骤抽成带回调的流水线；界面 / 测试共用。
+# 约定：所有中间产物都写在 work_dir 下，文件名与各模块默认输出保持一致，方便复用旧结果。
+from __future__ import annotations
+
+import gc
+import json
+import shutil
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from .config import MANIFEST_NAME, PipelineConfig
+from .errors import Cancelled
+from .selfcheck import probe_video
+
+
+class Hooks:
+    """事件回调。worker 把它转成 JSONL，测试里可以直接打印。"""
+
+    def run_start(self, stages: list[dict]) -> None: ...
+    def stage(self, key: str, label: str, status: str, index: int, total: int,
+              elapsed: float | None = None, message: str = "") -> None: ...
+    def progress(self, key: str, current: int, total: int) -> None: ...
+    def log(self, text: str, level: str = "info") -> None: ...
+
+
+@dataclass
+class Context:
+    cfg: PipelineConfig
+    work: Path
+    stem: str
+    frames_dir: Path | None = None
+    fps: float | None = None
+    width: int | None = None
+    height: int | None = None
+
+    # ---- 产物路径（与各模块默认命名一致）----
+    @property
+    def predict_json(self) -> Path:
+        return self.work / f"{self.stem}.json"
+
+    @property
+    def players_json(self) -> Path:
+        return self.work / f"{self.stem}_2_classify_players.json"
+
+    @property
+    def action_json(self) -> Path:
+        return self.work / f"{self.stem}_3_classify_action.json"
+
+    @property
+    def frame_json(self) -> Path:
+        return self.work / f"{self.stem}_4_classify_frame.json"
+
+    @property
+    def smooth_json(self) -> Path:
+        return self.work / f"{self.stem}_4_2_class_frame_smooth.json"
+
+    @property
+    def vote_json(self) -> Path:
+        return self.work / f"{self.stem}_4_3_class_frame_vote.json"
+
+    @property
+    def annotated_mp4(self) -> Path:
+        return self.work / f"{self.stem}_4_3_class_frame_vote_annotated.mp4"
+
+    @property
+    def merged_mp4(self) -> Path:
+        return self.work / f"{self.stem}_cliped.mp4"
+
+    @property
+    def segments_dir(self) -> Path:
+        return self.work / "segments"
+
+
+# --------------------------------------------------------------------------
+# 小工具
+# --------------------------------------------------------------------------
+def _ready_file(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _ready_json(path: Path) -> bool:
+    """JSON 产物必须能完整解析（防止中断留下的半截文件被当成缓存）。"""
+    if not _ready_file(path):
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, (list, dict)) and bool(data)
+
+
+def _ready_video(path: Path) -> bool:
+    """视频产物必须能被 OpenCV 打开（防止把中断留下的半个文件当成缓存）。"""
+    if not _ready_file(path):
+        return False
+    from .visualize import video_readable
+
+    return video_readable(path)
+
+
+def _segment_files(work: Path) -> list[Path]:
+    from .clip import list_segment_files
+
+    return list_segment_files(work)
+
+
+def _ready_segments(ctx: Context) -> bool:
+    """每个分段都必须是可播放视频，避免中断留下的半个文件被复用。"""
+    from .clip import list_segment_files
+
+    files = list_segment_files(ctx.work)
+    return bool(files) and all(_ready_video(path) for path in files)
+
+
+def _ready_merge(ctx: Context) -> bool:
+    """成片可播放，且当前所有分段都可播放（分段被删/被改时成片需要重合成）。"""
+    from .clip import list_segment_files
+
+    if not _ready_video(ctx.merged_mp4):
+        return False
+    files = list_segment_files(ctx.work)
+    if not files:
+        return not ctx.cfg.save_segments
+    return all(_ready_video(path) for path in files)
+
+
+def _remove(path: Path) -> None:
+    try:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def _newest_frames(work: Path) -> Path | None:
+    dirs = sorted(
+        (p for p in work.glob("frames_*") if p.is_dir() and any(p.iterdir())),
+        key=lambda p: p.name,
+    )
+    return dirs[-1] if dirs else None
+
+
+def _save_manifest(work: Path, cfg: PipelineConfig) -> None:
+    """记录工作目录对应的视频来源（给 resolve_work_dir 用）；不再保存阶段签名。"""
+    data = {
+        "version": 1,
+        "video": str(Path(cfg.video_path)),
+        "updated": datetime.now().isoformat(timespec="seconds"),
+    }
+    path = work / MANIFEST_NAME
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def _check_cancel(cancel) -> None:
+    if cancel is not None and cancel.is_set():
+        raise Cancelled("已取消")
+
+
+# --------------------------------------------------------------------------
+# 各阶段：只做薄封装，算法本身仍在原模块里
+# --------------------------------------------------------------------------
+def _run_frames(ctx: Context, hooks: Hooks, cancel) -> None:
+    from codes.tools.video_to_frames import video_to_frames
+
+    _check_cancel(cancel)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = ctx.work / f"frames_{ts}"
+    ctx.frames_dir = Path(
+        video_to_frames(
+            ctx.cfg.video_path,
+            frame_interval=ctx.cfg.frame_interval,
+            out_dir=out_dir,
+        )
+    )
+    hooks.log(f"帧目录: {ctx.frames_dir}")
+
+
+def _run_predict(ctx: Context, hooks: Hooks, cancel) -> None:
+    from ultralytics import YOLO
+
+    if ctx.frames_dir is None:
+        raise RuntimeError("没有可用的帧目录")
+    images = [p for p in ctx.frames_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".bmp")]
+    total = len(images)
+    if total == 0:
+        raise RuntimeError(f"帧目录为空: {ctx.frames_dir}")
+
+    hooks.log(f"加载检测模型: {ctx.cfg.detect_model}")
+    model = YOLO(ctx.cfg.detect_model)
+    names = getattr(model, "names", {}) or {}
+    person_ids = [int(cid) for cid, name in names.items() if str(name).lower() == "person"]
+    if not person_ids:
+        raise RuntimeError(f"检测模型里没有 person 类别: {names}")
+    hooks.log(f"只检测 person（class_id={person_ids}）")
+
+    kwargs = {
+        "save": False,
+        "imgsz": ctx.cfg.imgsz,
+        "conf": ctx.cfg.conf,
+        "classes": person_ids,
+        "stream": True,
+        "verbose": False,
+    }
+    if ctx.cfg.device and ctx.cfg.device != "auto":
+        kwargs["device"] = ctx.cfg.device
+
+    results = model.predict(str(ctx.frames_dir), **kwargs)
+    all_frames = []
+    marked = 0
+    for index, result in enumerate(results):
+        _check_cancel(cancel)
+        stem = Path(result.path).stem
+        try:
+            frame_no = int(stem.rsplit("_", 1)[1])
+        except (IndexError, ValueError):
+            frame_no = len(all_frames)
+
+        people = []
+        if result.boxes is not None:
+            for box in result.boxes:
+                cls_id = int(box.cls.item())
+                if cls_id not in person_ids:
+                    continue
+                conf = float(box.conf.item())
+                if conf < ctx.cfg.conf:
+                    continue
+                people.append({
+                    "bbox": box.xyxy.tolist()[0],
+                    "bbox_conf": conf,
+                    "class_id": cls_id,
+                    "class_name": str(names.get(cls_id, "person")),
+                })
+        people.sort(key=lambda p: p["bbox_conf"], reverse=True)
+        marked += len(people)
+        all_frames.append({
+            "frame_index": frame_no,
+            "image_path": str(result.path),
+            "num_people": len(people),
+            "people": people,
+        })
+        if total:
+            hooks.progress("predict", index + 1, total)
+
+    tmp = ctx.predict_json.with_name(ctx.predict_json.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(all_frames, f, indent=2, ensure_ascii=False)
+    tmp.replace(ctx.predict_json)
+    hooks.log(f"人物检测结果已保存: {ctx.predict_json}（{marked} 人次）")
+
+    del all_frames, model, results
+    gc.collect()
+
+
+def _point_in_polygon(x: float, y: float, polygon: list[tuple[float, float]]) -> bool:
+    """射线法判断归一化点是否落在四边形内。"""
+    inside = False
+    count = len(polygon)
+    j = count - 1
+    for i in range(count):
+        xi, yi = polygon[i]
+        xj, yj = polygon[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def _frame_size(ctx: Context) -> tuple[int, int]:
+    """优先读实际抽出的帧，确保和检测框坐标系完全一致。
+
+    ffprobe 报的是编码尺寸；带 90/270° 旋转元数据的视频，OpenCV 读出来是
+    旋转后的尺寸，直接用 ffprobe 的宽高会让选区筛选整体错位。
+    """
+    import cv2
+
+    if ctx.frames_dir is not None:
+        for path in sorted(ctx.frames_dir.iterdir()):
+            if path.suffix.lower() not in (".jpg", ".jpeg", ".png", ".bmp"):
+                continue
+            img = cv2.imread(str(path))
+            if img is not None:
+                height, width = img.shape[:2]
+                return int(width), int(height)
+    if ctx.width and ctx.height:
+        return int(ctx.width), int(ctx.height)
+    raise RuntimeError("无法确定视频分辨率，不能按选区筛选运动员")
+
+
+def _run_players(ctx: Context, hooks: Hooks, cancel) -> None:
+    """选区找人：只保留检测框中心点落在选区内（4~6 点多边形）的 person。"""
+    if not ctx.cfg.roi:
+        raise RuntimeError("没有设置选区，无法按选区筛选运动员")
+    _check_cancel(cancel)
+    try:
+        frames = json.loads(ctx.predict_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"读取人物检测结果失败: {exc}") from exc
+
+    width, height = _frame_size(ctx)
+    polygon = [(float(point[0]), float(point[1])) for point in ctx.cfg.roi]
+    kept = 0
+    for frame in frames:
+        players = []
+        for person in frame.get("people") or []:
+            bbox = person.get("bbox") or []
+            if len(bbox) < 4:
+                continue
+            cx = (float(bbox[0]) + float(bbox[2])) / 2.0 / width
+            cy = (float(bbox[1]) + float(bbox[3])) / 2.0 / height
+            if not _point_in_polygon(cx, cy, polygon):
+                continue
+            person["is_player"] = True
+            person["is_primary"] = False
+            players.append(person)
+        # 固定镜头下按画面从左到右编号，给下游动作统计一个稳定的 track_id。
+        players.sort(key=lambda p: float(p["bbox"][0]) + float(p["bbox"][2]))
+        for index, person in enumerate(players):
+            person["track_id"] = index
+            person["rank"] = index + 1
+            person["is_primary"] = index == 0
+        frame["people"] = players
+        frame["num_players"] = len(players)
+        kept += len(players)
+
+    tmp = ctx.players_json.with_name(ctx.players_json.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(frames, f, indent=2, ensure_ascii=False)
+    tmp.replace(ctx.players_json)
+    hooks.log(f"选区筛选完成: 保留 {kept} 人次 -> {ctx.players_json}")
+
+
+def _run_action(ctx: Context, hooks: Hooks, cancel) -> None:
+    from .classify_action import run as action_run
+
+    hooks.log("动作分类中（逐球员实例推理，耗时取决于人数）…")
+    action_run(str(ctx.players_json), str(ctx.action_json), model_path=ctx.cfg.action_model)
+
+
+def _run_frame(ctx: Context, hooks: Hooks, cancel) -> None:
+    from .classify_frame import main as frame_main
+
+    frame_main(str(ctx.action_json), str(ctx.frame_json))
+
+
+def _run_smooth(ctx: Context, hooks: Hooks, cancel) -> None:
+    from .classify_frame import smooth_main
+
+    smooth_main(str(ctx.frame_json), str(ctx.smooth_json))
+
+
+def _run_vote(ctx: Context, hooks: Hooks, cancel) -> None:
+    from .classify_frame import vote_main
+
+    vote_main(str(ctx.smooth_json), str(ctx.vote_json), vote_window=ctx.cfg.vote_window)
+
+
+def _run_annotate(ctx: Context, hooks: Hooks, cancel) -> None:
+    """生成标注视频：人物框 + 选区 + 动作标签 + 帧状态。
+
+    直接读原始视频，不再先生成 resize 中间文件。旧实现被取消后会留下损坏的
+    resize.mp4，续跑时又被当成有效缓存，导致「勾选了标注视频却没有产物」。
+    """
+    from .visualize import render_annotated_video
+
+    _check_cancel(cancel)
+    if not ctx.cfg.roi:
+        raise RuntimeError("没有设置选区，无法生成标注视频")
+    hooks.log(f"生成标注视频（宽 {ctx.cfg.resize_width}px，人物框 + 选区 + 动作）…")
+    render_annotated_video(
+        ctx.cfg.video_path,
+        ctx.work,
+        ctx.stem,
+        roi=ctx.cfg.roi,
+        width=ctx.cfg.resize_width,
+        hooks=hooks,
+        cancel=cancel,
+    )
+    hooks.log(f"标注视频已生成: {ctx.annotated_mp4}")
+
+
+def _run_segments(ctx: Context, hooks: Hooks, cancel) -> None:
+    """回合分段：只切出每个回合的独立片段，成片留给「合成成片」阶段。"""
+    from .clip_video import (
+        clip_segments,
+        detect_rallies,
+        detect_target_bitrate,
+        load_state_timeline,
+    )
+
+    _check_cancel(cancel)
+    c = ctx.cfg.clip
+    fps = ctx.fps
+    if not fps:
+        import cv2
+
+        cap = cv2.VideoCapture(ctx.cfg.video_path)
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        cap.release()
+
+    hooks.log("正在按回合切分视频…")
+    timeline = load_state_timeline(str(ctx.vote_json), fps)
+    rallies = detect_rallies(
+        timeline,
+        play_min_seconds=c.play_min_seconds,
+        fire_play_gap_seconds=c.fire_play_gap_seconds,
+        pre_min_seconds=c.pre_min_seconds,
+        serve_head_seconds=c.serve_head_seconds,
+        play_tail_seconds=c.play_tail_seconds,
+        max_fire_seconds=c.max_fire_seconds,
+        no_fire_head_seconds=c.no_fire_head_seconds,
+    )
+    hooks.log(f"检测到 {len(rallies)} 个回合")
+    if not rallies:
+        raise RuntimeError("没有检测到可剪辑的回合，可以试着调小「最短回合时长」或降低置信度")
+
+    maxrate, bufsize = detect_target_bitrate(ctx.cfg.video_path)
+    hooks.log(f"输出码率档位: maxrate={maxrate} bufsize={bufsize}")
+    saved = clip_segments(ctx.cfg.video_path, rallies, str(ctx.segments_dir), maxrate, bufsize)
+    if not saved:
+        raise RuntimeError("分段全部裁剪失败，请查看上面的 ffmpeg 输出")
+    hooks.log(f"分段完成：{len(saved)} 段 -> {ctx.segments_dir}")
+
+
+def _run_merge(ctx: Context, hooks: Hooks, cancel) -> None:
+    """合成成片：把手里的分段按顺序拼成一个视频。"""
+    from .clip import list_segment_files, merge_segment_files
+
+    _check_cancel(cancel)
+    segments = list_segment_files(ctx.work)
+    if not segments:
+        raise RuntimeError("没有可合成的分段文件，请先完成「回合分段」")
+    hooks.log(f"正在合成 {len(segments)} 个分段…")
+    merge_segment_files(segments, ctx.merged_mp4)
+    hooks.log(f"合成完成: {ctx.merged_mp4}")
+    if not ctx.cfg.save_segments:
+        _remove(ctx.segments_dir)
+        hooks.log("已按设置删除分段文件（只保留成片）")
+
+
+def _count_rallies(ctx: Context, hooks: Hooks) -> int | None:
+    """统计回合数：复用 clip_video 的时间线逻辑，纯 JSON 计算，很快。"""
+    from .clip_video import detect_rallies, load_state_timeline
+
+    try:
+        fps = ctx.fps
+        if not fps:
+            import cv2
+
+            cap = cv2.VideoCapture(ctx.cfg.video_path)
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            cap.release()
+        c = ctx.cfg.clip
+        timeline = load_state_timeline(str(ctx.vote_json), fps)
+        return len(detect_rallies(
+            timeline,
+            play_min_seconds=c.play_min_seconds,
+            fire_play_gap_seconds=c.fire_play_gap_seconds,
+            pre_min_seconds=c.pre_min_seconds,
+            serve_head_seconds=c.serve_head_seconds,
+            play_tail_seconds=c.play_tail_seconds,
+            max_fire_seconds=c.max_fire_seconds,
+            no_fire_head_seconds=c.no_fire_head_seconds,
+        ))
+    except Exception as exc:  # noqa: BLE001 - 统计失败不影响任务结果
+        hooks.log(f"统计回合数失败（不影响裁剪）: {exc}")
+        return None
+
+
+# --------------------------------------------------------------------------
+# 阶段定义：顺序、产物
+# --------------------------------------------------------------------------
+@dataclass
+class StageDef:
+    key: str
+    label: str
+    run: Callable
+    rdy: Callable[[Context], bool]
+    artifacts: Callable[[Context], list[Path]]
+
+
+def _stage_defs(cfg: PipelineConfig) -> list[StageDef]:
+    defs = [
+        StageDef(
+            "frames", "抽帧", _run_frames,
+            lambda c: c.frames_dir is not None and any(c.frames_dir.iterdir()),
+            lambda c: list(c.work.glob("frames_*")),
+        ),
+        StageDef(
+            "predict", "人物检测", _run_predict,
+            lambda c: _ready_json(c.predict_json),
+            lambda c: [c.predict_json],
+        ),
+        StageDef(
+            "players", "选区找人", _run_players,
+            lambda c: _ready_json(c.players_json),
+            lambda c: [c.players_json],
+        ),
+        StageDef(
+            "action", "动作分类", _run_action,
+            lambda c: _ready_json(c.action_json),
+            lambda c: [c.action_json],
+        ),
+        StageDef(
+            "frame", "帧状态", _run_frame,
+            lambda c: _ready_json(c.frame_json),
+            lambda c: [c.frame_json],
+        ),
+        StageDef(
+            "smooth", "状态平滑", _run_smooth,
+            lambda c: _ready_json(c.smooth_json),
+            lambda c: [c.smooth_json],
+        ),
+        StageDef(
+            "vote", "滑动投票", _run_vote,
+            lambda c: _ready_json(c.vote_json),
+            lambda c: [c.vote_json],
+        ),
+    ]
+
+    if cfg.annotate:
+        defs.append(StageDef(
+            "annotate", "标注视频", _run_annotate,
+            lambda c: _ready_video(c.annotated_mp4),
+            lambda c: [c.annotated_mp4],
+        ))
+
+    defs.append(StageDef(
+        "segments", "回合分段", _run_segments,
+        _ready_segments,
+        lambda c: [c.segments_dir],
+    ))
+    defs.append(StageDef(
+        "merge", "合成成片", _run_merge,
+        _ready_merge,
+        lambda c: [c.merged_mp4],
+    ))
+    return defs
+
+
+# --------------------------------------------------------------------------
+# 主流程
+# --------------------------------------------------------------------------
+def run_pipeline(cfg: PipelineConfig, hooks: Hooks | None = None, cancel=None) -> dict:
+    hooks = hooks or Hooks()
+    cfg = PipelineConfig.from_dict(cfg.to_dict())  # 深拷贝，避免调用方后续修改
+
+    problems = cfg.validate()
+    if problems:
+        raise ValueError("参数不合法: " + "; ".join(problems))
+
+    work = Path(cfg.work_dir)
+    work.mkdir(parents=True, exist_ok=True)
+    stem = Path(cfg.video_path).stem
+
+    info = probe_video(cfg.video_path) or {}
+    ctx = Context(cfg=cfg, work=work, stem=stem,
+                  frames_dir=_newest_frames(work), fps=info.get("fps"),
+                  width=info.get("width"), height=info.get("height"))
+
+    defs = _stage_defs(cfg)
+    hooks.run_start([{"key": d.key, "label": d.label} for d in defs])
+    hooks.log(f"视频: {cfg.video_path}")
+    hooks.log(f"工作目录: {work}")
+
+    started = time.time()
+    total = len(defs)
+
+    for index, stage in enumerate(defs):
+        _check_cancel(cancel)
+
+        # 不做签名比较：产物齐全可读就复用，缺文件/损坏才重跑。
+        if stage.rdy(ctx):
+            hooks.stage(stage.key, stage.label, "skip", index, total,
+                        message="复用已有结果")
+            continue
+
+        for path in stage.artifacts(ctx):
+            _remove(path)
+        if stage.key == "frames":
+            ctx.frames_dir = None
+
+        hooks.stage(stage.key, stage.label, "start", index, total)
+        t0 = time.time()
+        try:
+            stage.run(ctx, hooks, cancel)
+        except Cancelled:
+            raise
+        except SystemExit as exc:
+            err = RuntimeError(f"阶段「{stage.label}」提前退出（code={exc.code}）")
+            hooks.stage(stage.key, stage.label, "error", index, total,
+                        elapsed=time.time() - t0, message=str(err))
+            raise err from exc
+        except Exception as exc:
+            hooks.stage(stage.key, stage.label, "error", index, total,
+                        elapsed=time.time() - t0, message=f"{type(exc).__name__}: {exc}")
+            raise
+
+        hooks.stage(stage.key, stage.label, "done", index, total,
+                    elapsed=round(time.time() - t0, 1))
+
+    _save_manifest(work, cfg)
+
+    segments = [path for path in _segment_files(work) if _ready_video(path)]
+    rallies = _count_rallies(ctx, hooks)
+    return {
+        "work_dir": str(work),
+        "output": str(ctx.merged_mp4) if _ready_video(ctx.merged_mp4) else None,
+        "annotated": str(ctx.annotated_mp4) if ctx.cfg.annotate and _ready_video(ctx.annotated_mp4) else None,
+        "segments": [str(p) for p in segments],
+        "rallies": rallies if rallies is not None else len(segments),
+        "elapsed": round(time.time() - started, 1),
+    }

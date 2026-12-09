@@ -1,0 +1,88 @@
+# codes/ui/widgets.py
+# 主窗口专用的轻量控件：图像预览标签与阶段预览线程。
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QLabel
+
+
+class _ImageView(QLabel):
+    """按窗口大小等比缩放显示一张图片。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._source = QPixmap()
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumSize(320, 180)
+        self.setStyleSheet("background: #111;")
+
+    def set_image(self, path: Path) -> None:
+        self._source = QPixmap(str(path))
+        self._rescale()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._rescale()
+
+    def _rescale(self) -> None:
+        if self._source.isNull():
+            self.clear()
+            return
+        self.setPixmap(
+            self._source.scaled(
+                self.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+
+class _PreviewThread(QThread):
+    """在后台生成阶段抽样预览图，避免读取几十张高分辨率帧时卡住界面。"""
+
+    ready = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, work: Path, stem: str, key: str, roi: list, parent=None) -> None:
+        super().__init__(parent)
+        self._work = Path(work)
+        self._stem = stem
+        self._key = key
+        self._roi = roi
+
+    def run(self) -> None:
+        try:
+            from codes.pipeline.visualize import render_stage_preview
+
+            folder = render_stage_preview(self._work, self._stem, self._key, roi=self._roi)
+        except Exception as exc:  # noqa: BLE001 - 通过信号把原因交回界面
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        else:
+            self.ready.emit(folder)
+
+class _MergeThread(QThread):
+    """在后台把剩余分段拼成成片，避免合成大文件时界面卡死。"""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, work: Path, out_path: Path, parent=None) -> None:
+        super().__init__(parent)
+        self._work = Path(work)
+        self._out_path = Path(out_path)
+
+    def run(self) -> None:
+        try:
+            from codes.pipeline.clip import list_segment_files, merge_segment_files
+
+            segments = list_segment_files(self._work)
+            if not segments:
+                raise ValueError("没有可合成的分段文件")
+            merge_segment_files(segments, self._out_path)
+        except Exception as exc:  # noqa: BLE001 - 通过信号把原因交回界面
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        else:
+            self.done.emit(self._out_path)

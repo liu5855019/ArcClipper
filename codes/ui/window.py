@@ -1,0 +1,218 @@
+# codes/ui/window.py
+# 主窗口骨架：侧边栏 + 页面栈 + 底部状态栏；具体页面在 codes/ui/start_page.py、codes/ui/tasks_page.py、codes/ui/settings_page.py。
+# 界面只做协调，实际处理在 codes.pipeline.worker 子进程里。
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from codes.ui.app_settings import AppSettings
+from codes.ui.settings_page import SettingsPageMixin
+from codes.ui.start_page import StartPageMixin
+from codes.ui.tasks_page import TasksPageMixin
+from codes.ui.widgets import _PreviewThread
+from codes.ui.worker_client import PipelineProcess
+
+
+class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.settings = AppSettings()
+        self.worker = PipelineProcess(self)
+        self.worker.event.connect(self._on_event)
+        self.worker.finished.connect(self._on_finished)
+
+        self._env_ok = False
+        self._env: dict = {}
+        self._stages: list[dict] = []
+        self._stage_index: dict[str, int] = {}
+        self._last_result: dict | None = None
+        self._error_message: str | None = None
+        self._cancel_all = False
+        self._closing = False
+        self._preview_thread: _PreviewThread | None = None
+        self._last_dir = ""
+        self._current_logs: list[str] = []
+
+        self._video: Path | None = None
+        self._video_info: dict = {}
+        self._params_seeded_for = ""
+        self._roi_problems: list[str] = []
+
+        self._task_by_path: dict[str, dict] = {}
+        self._current_task_path: str | None = None
+        self._current_work: Path | None = None
+        self._scanned_root = ""
+        self._detail_task_path: str | None = None
+        self._edit_task_path: str | None = None
+
+        self._env_timer = QTimer(self)
+        self._env_timer.setSingleShot(True)
+        self._env_timer.setInterval(400)
+        self._env_timer.timeout.connect(self._refresh_env)
+
+        self._build_ui()
+        self._load_settings()
+        self._refresh_env()
+        self._refresh_task_table()
+
+    # ==================================================================
+    # 界面搭建
+    # ==================================================================
+    def _build_ui(self) -> None:
+        self.setWindowTitle("ArcClipper")
+        self.resize(1180, 780)
+        self.setStyleSheet(
+            """
+            QWidget#sidebar { background: #f7f8fa; border-right: 1px solid #d8dee4; }
+            QLabel#appTitle { font-size: 16px; font-weight: bold; }
+            QPushButton#nav {
+                text-align: left; padding: 9px 12px; border: none;
+                border-radius: 6px; font-size: 14px; color: #24292f;
+            }
+            QPushButton#nav:hover { background: #eaeef2; }
+            QPushButton#nav:checked { background: #ddf4ff; color: #0969da; font-weight: bold; }
+            QPushButton#nav:disabled { color: #8c959f; }
+            QFrame#footer { border-top: 1px solid #d8dee4; }
+            """
+        )
+
+        central = QWidget(self)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        root.addWidget(self._build_sidebar())
+
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(18, 16, 18, 10)
+        right_layout.setSpacing(12)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_start_page())
+        self.stack.addWidget(self._build_tasks_page())
+        self.stack.addWidget(self._build_settings_page())
+        right_layout.addWidget(self.stack, 1)
+        right_layout.addWidget(self._build_footer())
+
+        root.addWidget(right, 1)
+        self.setCentralWidget(central)
+        self.setAcceptDrops(True)
+
+    def _build_sidebar(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("sidebar")
+        panel.setFixedWidth(190)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 18, 12, 16)
+        layout.setSpacing(6)
+
+        title = QLabel("ArcClipper")
+        title.setObjectName("appTitle")
+        layout.addWidget(title)
+        layout.addSpacing(12)
+
+        nav_items = [("▶", "任务"), ("☰", "任务列表"), ("⚙", "设置")]
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        self.nav_buttons: list[QPushButton] = []
+        for index, (icon, text) in enumerate(nav_items):
+            button = QPushButton(f"{icon}  {text}")
+            button.setObjectName("nav")
+            button.setCheckable(True)
+            button.setMinimumHeight(40)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda checked=False, i=index: self._go_page(i))
+            self.nav_group.addButton(button, index)
+            self.nav_buttons.append(button)
+            layout.addWidget(button)
+
+        layout.addStretch(1)
+        tagline = QLabel("本地处理 · 不上传视频")
+        tagline.setStyleSheet("color:#8c959f; font-size:11px;")
+        layout.addWidget(tagline)
+        return panel
+
+    def _build_footer(self) -> QWidget:
+        footer = QFrame()
+        footer.setObjectName("footer")
+        row = QHBoxLayout(footer)
+        row.setContentsMargins(0, 8, 0, 0)
+        row.setSpacing(12)
+        self.task_label = QLabel("就绪")
+        self.task_label.setStyleSheet("color:#57606a;")
+        row.addWidget(self.task_label, 1)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(True)
+        self.progress.setFixedWidth(260)
+        row.addWidget(self.progress)
+        return footer
+
+    # ==================================================================
+    # 页面 / 步骤
+    # ==================================================================
+    def _go_page(self, index: int) -> None:
+        if not 0 <= index < self.stack.count():
+            return
+        if index != 1 and self.tasks_stack.currentIndex() == 2:
+            # 离开分段编辑页时先把播放器停下，别让声音跟着串到别的页面。
+            self._stop_segment_player()
+        self.stack.setCurrentIndex(index)
+        for i, button in enumerate(self.nav_buttons):
+            button.setChecked(i == index)
+        if index == 0:
+            # 已有正在配置的任务时，回到它的配置页，不重新落回空白页。
+            if self._config_task_open():
+                self._show_task_wizard()
+            else:
+                self._show_task_landing()
+        elif index == 1:
+            if self.tasks_stack.currentIndex() == 2:
+                self._stop_segment_player()
+            self.tasks_stack.setCurrentIndex(0)
+            self._detail_task_path = None
+            self._refresh_task_table()
+            if self._current_task_path:
+                self._select_task(self._current_task_path)
+
+    def closeEvent(self, event) -> None:
+        if self.worker.is_running():
+            answer = QMessageBox.question(
+                self, "正在处理",
+                "还有视频在处理，确定退出吗？（当前任务会被中断）",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self._closing = True
+            self.worker.cancel()
+        if self._preview_thread is not None and self._preview_thread.isRunning():
+            self._preview_thread.wait(5000)
+        if self._merge_thread is not None and self._merge_thread.isRunning():
+            self._merge_thread.wait(5000)
+        self.segment_player.stop()
+        self._mark_current_cancelled()
+        self._persist_config_draft()
+        self._save_settings()
+        super().closeEvent(event)
+

@@ -1,0 +1,37 @@
+# 依赖清单（全部固定版本，安装: .\setup.ps1）
+# 要求 Python 3.12 - 3.13（推荐 3.13.11，本项目验证版本）；
+#   3.10/3.11 装不了 numpy==2.5.5，3.14 还没有全部依赖的预编译包。
+# 视频抽帧与裁剪调用系统 ffmpeg/ffprobe（非 pip 包），需另行安装并加入 PATH。
+
+# 目标检测 / 动作分类
+ultralytics==8.4.227
+
+# 推理引擎（ultralytics 的依赖，显式固定避免被连带升级）
+# PyPI 上的 Windows 版 torch 只有 CPU 版本；CUDA 版本按 PyTorch 官方方式单独安装。
+torch==2.8.0
+torchvision==0.23.0
+
+# 图像与视频读写、绘制
+opencv-python==5.1.0.95
+Pillow==13.0.0
+
+# 数值计算
+numpy==2.5.5
+
+# 进度条
+tqdm==4.70.1
+
+# 日志
+loguru==0.8.0
+
+# 桌面界面（LGPL，闭源分发可用）
+PySide6==6.12.1
+
+# ultralytics 跟踪/匹配会用到，显式固定避免打包时自动 pip 安装
+lap==0.5.14
+
+# 打包 / 静态检查工具（运行程序本身不需要，setup.ps1 会一起安装）
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+ruff==0.17.6
+pyright==1.1.414
