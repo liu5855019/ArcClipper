@@ -13,7 +13,7 @@ from pathlib import Path
 from codes.pipeline.paths import resource_root
 
 APP_NAME = "ArcClipper"
-APP_VERSION = "0.2.0"
+APP_VERSION = "1.0.0"
 
 
 def _emit(text: str) -> None:

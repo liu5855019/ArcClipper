@@ -2,7 +2,7 @@
 乒乓球视频自动剪辑 - Automatic Table Tennis Video Clipping
 
 ## 鸣谢
-- 本项目灵感来源为另一个非常优秀的 乒乓球/羽毛球视频剪辑软件 __<<[狐迹](https://github.com/hhoao/huji)>>__
+- 本项目灵感来源为另一个非常优秀的 乒乓球/羽毛球视频剪辑软件 __<<[弧迹](https://github.com/hhoao/huji)>>__
 - 在其思路上加上自己的思路实现, 万分感谢
 
 ## 概述

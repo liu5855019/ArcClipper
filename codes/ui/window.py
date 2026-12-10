@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QFrame,
     QHBoxLayout,
@@ -147,6 +148,13 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
         tagline = QLabel("本地处理 · 不上传视频")
         tagline.setStyleSheet("color:#8c959f; font-size:11px;")
         layout.addWidget(tagline)
+
+        # 版本号由 main.py 的 setApplicationVersion 提供，这里只读。
+        version = QApplication.applicationVersion()
+        if version:
+            version_label = QLabel(f"v{version}")
+            version_label.setStyleSheet("color:#8c959f; font-size:11px;")
+            layout.addWidget(version_label)
         return panel
 
     def _build_footer(self) -> QWidget:
