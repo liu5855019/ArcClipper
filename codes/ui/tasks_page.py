@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -49,7 +48,6 @@ from codes.ui.common import (
     _annotated_path,
     _default_stage_list,
     _detail_meta_text,
-    _detail_stage_text,
     _fmt_duration,
     _page_header,
     _path_size_text,
@@ -133,9 +131,6 @@ class TasksPageMixin:
         self.detail_title = QLabel("任务详情")
         self.detail_title.setStyleSheet("font-size:18px; font-weight:bold;")
         header.addWidget(self.detail_title, 1)
-        self.detail_status = QLabel("")
-        self.detail_status.setStyleSheet("font-weight:bold;")
-        header.addWidget(self.detail_status)
         self.detail_start_btn = QPushButton("开始任务")
         self.detail_start_btn.setToolTip("继续这个未完成的任务；已完成阶段会复用。")
         self.detail_start_btn.clicked.connect(self._resume_task)
@@ -153,17 +148,6 @@ class TasksPageMixin:
         self.detail_meta.setStyleSheet("color:#6e7781;")
         self.detail_meta.setWordWrap(True)
         layout.addWidget(self.detail_meta)
-
-        self.detail_stage = QLabel("")
-        self.detail_stage.setStyleSheet("color:#0969da;")
-        self.detail_stage.setWordWrap(True)
-        layout.addWidget(self.detail_stage)
-
-        self.detail_progress = QProgressBar()
-        self.detail_progress.setRange(0, 100)
-        self.detail_progress.setValue(0)
-        self.detail_progress.setTextVisible(True)
-        layout.addWidget(self.detail_progress)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
 
@@ -193,7 +177,7 @@ class TasksPageMixin:
         splitter.addWidget(self.log_box)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([420, 140])
+        splitter.setSizes([360, 200])
         layout.addWidget(splitter, 1)
 
         result_row = QHBoxLayout()
@@ -328,6 +312,20 @@ class TasksPageMixin:
             return
         self._load_task_into_editor(task_path, task)
 
+    def _set_footer_status(self, text: str, color: str | None = None) -> None:
+        """底部状态栏同时承担任务状态和阶段进度，状态颜色跟任务状态走。"""
+        self.task_label.setText(text)
+        self.task_label.setStyleSheet(f"color:{color};" if color else "color:#57606a;")
+
+    def _task_status_text(self, task: dict) -> str:
+        """底部状态文字：完成时带上总用时，其余直接显示任务状态。"""
+        status = str(task.get("status") or "")
+        result = task.get("result") or {}
+        elapsed = result.get("elapsed")
+        if status == task_store.STATUS_DONE and elapsed is not None:
+            return f"{status} · 总用时 {elapsed} 秒"
+        return status
+
     def _set_progress(self, value: int) -> None:
         value = max(0, min(int(value), 100))
         self.progress.setValue(value)
@@ -335,14 +333,11 @@ class TasksPageMixin:
         if task is not None:
             task["progress"] = value
             self._refresh_row_status(task)
-        if self._detail_task_path is not None and self._detail_task_path == self._current_task_path:
-            self.detail_progress.setValue(value)
 
     def _set_busy(self, active: bool) -> None:
         """没有细分进度的阶段用忙碌态，避免界面看起来卡死。"""
         value = 0 if active else 100
-        for bar in (self.progress, self.detail_progress):
-            bar.setRange(0, value)
+        self.progress.setRange(0, value)
 
     def _refresh_row_status(self, task: dict) -> None:
         if self._current_task_path is None:
@@ -398,7 +393,9 @@ class TasksPageMixin:
 
         video = task.get("video") or {}
         name = str(video.get("name") or Path(str(cfg.video_path)).name or "任务")
-        self.task_label.setText(f"处理中: {name}")
+        self._set_footer_status(
+            f"运行中 · {name}", STATUS_COLORS.get(task_store.STATUS_RUNNING)
+        )
         # 分隔行由 worker 自己写进日志文件，这里只补一条选区信息，避免重复。
         self._append_log(f"选区: {cfg.roi}")
 
@@ -491,9 +488,6 @@ class TasksPageMixin:
         retry = self._clean_unfinished_stages(cfg, task)
 
         self.tasks_stack.setCurrentIndex(1)
-        self.detail_status.setText("运行中")
-        self.detail_stage.setText("正在启动…")
-        self.detail_progress.setValue(0)
         self._launch_task(cfg, task, go_list=False)
         if retry:
             self._append_log("继续任务，重跑阶段: " + "、".join(retry))
@@ -503,8 +497,6 @@ class TasksPageMixin:
             return
         self._cancel_all = True
         self._append_log("正在取消…")
-        if self._detail_task_path == self._current_task_path:
-            self.detail_stage.setText("正在取消…")
         self.worker.cancel()
 
     def _current_task(self) -> dict | None:
@@ -612,16 +604,13 @@ class TasksPageMixin:
         index = int(event.get("index", 0))
         total = int(event.get("total", 1)) or 1
 
-        detail_open = (
-            self._detail_task_path is not None
-            and self._detail_task_path == self._current_task_path
-        )
         if status == "start":
             self._set_progress(int(100 * index / total))
             self._set_busy(True)
-            self.task_label.setText(f"({index + 1}/{total}) {label}")
-            if detail_open:
-                self.detail_stage.setText(f"({index + 1}/{total}) {label}")
+            self._set_footer_status(
+                f"运行中 · ({index + 1}/{total}) {label}",
+                STATUS_COLORS.get(task_store.STATUS_RUNNING),
+            )
         elif status == "skip":
             self._set_busy(False)
             self._append_log(f"跳过（复用已有结果）: {label}")
@@ -636,7 +625,10 @@ class TasksPageMixin:
             self._set_busy(False)
             self._append_log(f"失败: {label} — {event.get('message', '')}")
         if status in ("done", "skip"):
-            self.task_label.setText(f"({index + 1}/{total}) {label}")
+            self._set_footer_status(
+                f"运行中 · ({index + 1}/{total}) {label}",
+                STATUS_COLORS.get(task_store.STATUS_RUNNING),
+            )
         task = self._current_task()
         if task is not None:
             self._refresh_detail_live(task)
@@ -653,9 +645,10 @@ class TasksPageMixin:
         self._set_busy(False)
         self._set_progress(int(100 * (index + fraction) / stages))
         label = self._stages[index].get("label", key)
-        self.task_label.setText(f"({index + 1}/{stages}) {label}  {current}/{total}")
-        if self._detail_task_path == self._current_task_path:
-            self.detail_stage.setText(f"({index + 1}/{stages}) {label}  {current}/{total}")
+        self._set_footer_status(
+            f"运行中 · ({index + 1}/{stages}) {label}  {current}/{total}",
+            STATUS_COLORS.get(task_store.STATUS_RUNNING),
+        )
 
     def _on_finished(self, code: int) -> None:
         if self._closing:
@@ -691,11 +684,13 @@ class TasksPageMixin:
 
         if self._cancel_all:
             self._set_progress(0)
-            self.task_label.setText("已取消")
+        elif done:
+            self._set_progress(100)
+        if task is not None:
+            status = str(task.get("status") or "")
+            self._set_footer_status(self._task_status_text(task), STATUS_COLORS.get(status))
         else:
-            self.task_label.setText("就绪")
-            if done:
-                self._set_progress(100)
+            self._set_footer_status("就绪")
 
         self._cancel_all = False
         self._update_actions()
@@ -810,18 +805,10 @@ class TasksPageMixin:
         title = str(video.get("name") or Path(str(video.get("path", ""))).name or "任务详情")
         self.detail_title.setText(title)
         self.detail_meta.setText(_detail_meta_text(task))
-        self.detail_status.setText(str(task.get("status") or ""))
-        color = STATUS_COLORS.get(str(task.get("status") or ""))
-        self.detail_status.setStyleSheet(f"font-weight:bold; color:{color};" if color else "font-weight:bold;")
-        stages = _stages_for_task(task, work)
-        self.detail_stage.setText(_detail_stage_text(task, stages))
-
-        if task_path == self._current_task_path and self.worker.is_running():
-            self.detail_progress.setValue(self.progress.value())
-        elif task.get("status") == task_store.STATUS_DONE:
-            self.detail_progress.setValue(100)
-        else:
-            self.detail_progress.setValue(0)
+        status = str(task.get("status") or "")
+        # 底部状态栏是唯一的状态显示；任务正在跑时由阶段/进度事件接管，别覆盖。
+        if not (task_path == self._current_task_path and self.worker.is_running()):
+            self._set_footer_status(self._task_status_text(task), STATUS_COLORS.get(status))
 
         result = task.get("result") or {}
         output = result.get("output")
@@ -838,15 +825,8 @@ class TasksPageMixin:
         self.detail_title.setText(str(video.get("name") or "任务详情"))
         self.detail_meta.setText(_detail_meta_text(task))
         status = str(task.get("status") or "")
-        self.detail_status.setText(status)
-        color = STATUS_COLORS.get(status)
-        self.detail_status.setStyleSheet(f"font-weight:bold; color:{color};" if color else "font-weight:bold;")
-        if self.worker.is_running():
-            self.detail_progress.setValue(self.progress.value())
-        elif status == task_store.STATUS_DONE:
-            self.detail_progress.setValue(100)
         if not self.worker.is_running():
-            self.detail_stage.setText(_detail_stage_text(task, _stages_for_task(task, Path(self._detail_task_path).parent)))
+            self._set_footer_status(self._task_status_text(task), STATUS_COLORS.get(status))
         result = task.get("result") or {}
         output = result.get("output")
         self.detail_result.setText(str(output) if output else "")

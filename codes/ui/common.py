@@ -130,22 +130,6 @@ def _stages_for_task(task: dict, work: Path) -> list[dict]:
             stage["status"] = "已完成"
     return stages
 
-def _detail_stage_text(task: dict, stages: list[dict]) -> str:
-    current = next((stage for stage in stages if stage.get("status") == "运行中"), None)
-    if current is not None:
-        return f"当前阶段：{current.get('label', '')}"
-    status = str(task.get("status") or "")
-    result = task.get("result") or {}
-    elapsed = result.get("elapsed")
-    if status == task_store.STATUS_DONE and elapsed is not None:
-        return f"总用时 {elapsed} 秒"
-    if status in (
-        task_store.STATUS_DONE, task_store.STATUS_CANCELLED,
-        task_store.STATUS_FAILED,
-    ):
-        return status
-    return ""
-
 def _annotated_path(task: dict, work: Path) -> str:
     """优先读任务结果里的标注视频路径，旧任务回退到阶段产物。"""
     result = task.get("result") or {}

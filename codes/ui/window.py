@@ -145,9 +145,6 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
             layout.addWidget(button)
 
         layout.addStretch(1)
-        tagline = QLabel("本地处理 · 不上传视频")
-        tagline.setStyleSheet("color:#8c959f; font-size:11px;")
-        layout.addWidget(tagline)
 
         # 版本号由 main.py 的 setApplicationVersion 提供，这里只读。
         version = QApplication.applicationVersion()
@@ -155,6 +152,11 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
             version_label = QLabel(f"v{version}")
             version_label.setStyleSheet("color:#8c959f; font-size:11px;")
             layout.addWidget(version_label)
+
+        tagline = QLabel("本地处理 · 不上传视频")
+        tagline.setStyleSheet("color:#8c959f; font-size:11px;")
+        layout.addWidget(tagline)
+
         return panel
 
     def _build_footer(self) -> QWidget:
