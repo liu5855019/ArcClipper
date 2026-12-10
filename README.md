@@ -25,8 +25,7 @@
 
   ```
 
-- 方法二: 下载release(还未上传)
-
+- 方法二: 下载 release
   - 地址: [Releases](https://github.com/liu5855019/ArcClipper/releases)
 
 
