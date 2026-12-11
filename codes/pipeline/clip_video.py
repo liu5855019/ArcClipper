@@ -38,7 +38,13 @@ from pathlib import Path
 
 import cv2
 
-from codes.tools.video_utils import CREATE_NO_WINDOW, ffmpeg_path, ffprobe_path
+from codes.tools.video_utils import (
+    CREATE_NO_WINDOW,
+    ffmpeg_path,
+    ffprobe_path,
+    h264_quality_args,
+    resolve_h264_encoder,
+)
 
 
 def frame_no(f):
@@ -139,7 +145,7 @@ def to_time_str(sec):
 def detect_target_bitrate(video_path):
     """探测源视频码率, 返回 (maxrate, bufsize)。
 
-    输出统一为 H.264(libx264), 其编码效率约为 HEVC 的一半:
+    输出统一为 H.264（软件编码器效率约为 HEVC 的一半）:
     源是 HEVC 时目标码率 ≈ 源码率×2, 其它编码按源码率本身,
     从而使输出码率与源同档、画质不显著下降。
     探测失败或源码率异常低时回退到默认 8M。
@@ -198,11 +204,16 @@ def merge_segments(video_path, rallies, out_path, maxrate, bufsize):
         print(f"[{i:03d}] {to_time_str(s)} - {to_time_str(e)} ({(e - s):5.2f}s)")
 
     # 每段用 input seeking(-ss 在 -i 前)裁剪, 快速且自动定位到最近关键帧, 再用 concat demuxer 无损拼接(-c copy)。
-    # 编码器统一用 libx264: h264_qsv 不支持 -maxrate/-bufsize 标准码率控制, 会导致输出码率失控、文件巨大。
-    # 质量策略: -crf 20 兜底画质(不低于此档), -maxrate/-bufsize 由 detect_target_bitrate 按源码率给出,
+    # 编码器按“速度优先”探测（nvenc → qsv → amf → libx264 → mf → libopenh264）；
+    # 部分 ffmpeg 构建没有 libx264，会自动退到硬件编码或 libopenh264。
+    # 每段都是独立编码、首帧即关键帧，concat 拼接不会缺 IDR。
+    # h264_qsv 不支持 -maxrate/-bufsize 标准码率控制的问题只在 GPU 路径上出现, 这里仍统一传 maxrate/bufsize,
+    # 软件编码时有效, 硬件编码时由驱动忽略或按其自身码控处理, 至少不会因编码器不存在而失败。
+    # 质量策略: crf 20 兜底画质(不低于此档), -maxrate/-bufsize 由 detect_target_bitrate 按源码率给出,
     #           使输出码率与源大致同档, 既不显著降画质也不比源文件大太多。
-    # 注意: 不要加 -force_key_frames, 它与 input seeking 组合会严重损害画质(整片发糊);
-    #        libx264 每段首帧天然就是 IDR(可随机访问关键帧), concat 拼接时段首即有它, 播放不会卡顿。
+    # 注意: 不要加 -force_key_frames, 它与 input seeking 组合会严重损害画质(整片发糊)。
+    encoder = resolve_h264_encoder()
+    quality = h264_quality_args(encoder, 20, preset="fast")
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         parts = []
@@ -216,8 +227,7 @@ def merge_segments(video_path, rallies, out_path, maxrate, bufsize):
             dur = e - s
             cmd = [ffmpeg_path, "-y", "-ss", f"{s:.3f}", "-t", f"{dur:.3f}",
                    "-i", video_path,
-                   "-c:v", "libx264", "-preset", "fast",
-                   "-crf", "20",
+                   "-c:v", encoder, *quality,
                    "-maxrate", maxrate,
                    "-bufsize", bufsize,
                    "-c:a", "copy",
@@ -258,12 +268,14 @@ def clip_segments(video_path, rallies, out_dir, maxrate, bufsize):
     for old in out_dir.glob("segment_*.mp4"):
         old.unlink()
     saved = []
+    encoder = resolve_h264_encoder()
+    quality = h264_quality_args(encoder, 20, preset="fast")
     for i, (s, e, fs, fe, ps, pe) in enumerate(rallies):
         dur = e - s
         out = out_dir / f"segment_{i:03d}_s{s:.2f}-{e:.2f}.mp4"
         cmd = [ffmpeg_path, "-y", "-ss", f"{s:.3f}", "-t", f"{dur:.3f}",
-               "-i", video_path, "-c:v", "libx264", "-preset", "fast",
-               "-crf", "20", "-maxrate", maxrate, "-bufsize", bufsize,
+               "-i", video_path, "-c:v", encoder, *quality,
+               "-maxrate", maxrate, "-bufsize", bufsize,
                "-c:a", "copy", str(out)]
         sub_ok = subprocess.run(cmd, check=False, capture_output=True, text=True,
                                 creationflags=CREATE_NO_WINDOW)

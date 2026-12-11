@@ -53,7 +53,7 @@ ffmpeg_path, ffprobe_path = _resolve_tools()
 
 
 def get_acc_codec(codec: str = "h264") -> str:
-    return "libx264"
+    return resolve_h264_encoder()
 
 
 def _run_ffmpeg_with_progress(
@@ -174,6 +174,7 @@ def merge_videos_by_ffmpeg(
                 escaped_file = file.replace("'", "'\\''")
                 f.write(f"file '{escaped_file}'\n")
 
+        encoder = get_acc_codec(codec)
         cmd: list[str] = [
             ffmpeg_path,
             "-loglevel",
@@ -185,10 +186,9 @@ def merge_videos_by_ffmpeg(
             "0",
             "-i",
             temp_filelist,
-            "-preset",
-            "fast",
             "-c:v",
-            get_acc_codec(codec),
+            encoder,
+            *h264_quality_args(encoder, 20, preset="fast"),
             "-b:v",
             bit_rate,
             output_file,
@@ -207,8 +207,8 @@ def _test_encoder(encoder: str, hwaccel: str = "") -> bool:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=10,
                                 creationflags=CREATE_NO_WINDOW)
         if result.returncode != 0:
-            lines = [l for l in result.stderr.splitlines() if any(k in l.lower() for k in ["error", "nvenc", "qsv", "mf", "unsupported", "driver", "required", "fail", "openencode"])]
-            summary = "; ".join(lines) if lines else result.stderr[-300:]
+            lines = [l.strip() for l in result.stderr.splitlines() if l.strip()]
+            summary = " | ".join(lines[-3:])[-500:]
             LOG.warning(f"编码器 {encoder} 测试失败: {summary}")
         return result.returncode == 0
     except subprocess.TimeoutExpired:
@@ -255,16 +255,64 @@ def _get_rotation(input_file: str) -> int:
         return 0
 
 
-def _best_encoder_config(width: int, input_file: str, has_rotation: bool = False) -> tuple[list[str], str]:
-    if _test_encoder("h264_nvenc"):
-        return (
-            [ffmpeg_path, "-i", input_file,
-             "-vf", f"scale={width}:-1",
-             "-c:v", "h264_nvenc", "-y"],
-            "NVENC",
-        )
+# ---------------------------------------------------------------------------
+# H.264 编码器探测
+# 部分 ffmpeg 构建不含 libx264（GPL 组件），硬编码会报 Unknown encoder。
+# 这里按“硬件速度优先、软件兜底”的顺序探测一次并缓存结果：
+#   nvenc → qsv → amf → libx264 → mf → libopenh264
+# 前三项是硬件编码；libx264 作为画质更稳的软件兜底排在 mf 之前，
+# 最后 libopenh264 仅在精简构建里作为最后手段。
+# ---------------------------------------------------------------------------
+_H264_ENCODERS = (
+    "h264_nvenc",
+    "h264_qsv",
+    "h264_amf",
+    "libx264",
+    "h264_mf",
+    "libopenh264",
+)
+_h264_encoder: str | None = None
 
-    if _test_encoder("h264_qsv", hwaccel="qsv"):
+
+def resolve_h264_encoder() -> str:
+    """返回当前 ffmpeg 可用的 H.264 编码器名称；没有可用项时抛 RuntimeError。"""
+    global _h264_encoder
+    if _h264_encoder is not None:
+        return _h264_encoder
+    for encoder in _H264_ENCODERS:
+        if _test_encoder(encoder):
+            _h264_encoder = encoder
+            LOG.info(f"使用 H.264 编码器: {encoder}")
+            return encoder
+    raise RuntimeError(
+        "当前 ffmpeg 没有可用的 H.264 编码器（已尝试: "
+        + ", ".join(_H264_ENCODERS)
+        + "）"
+    )
+
+
+def h264_quality_args(encoder: str, crf: int = 20,
+                      preset: str = "veryfast") -> list[str]:
+    """返回指定 H.264 编码器支持的画质参数（crf 越小画质越高）。"""
+    if encoder == "h264_nvenc":
+        # cq 为恒定质量模式；-b:v 0 表示不额外限制目标码率，交给 maxrate/bufsize 控制
+        return ["-rc", "vbr", "-cq", str(crf), "-b:v", "0"]
+    if encoder == "h264_qsv":
+        return ["-preset", preset, "-global_quality", str(crf)]
+    if encoder == "h264_amf":
+        return ["-quality", "balanced", "-rc", "cqp",
+                "-qp_i", str(crf), "-qp_p", str(crf), "-qp_b", str(crf)]
+    if encoder in ("h264_mf", "libopenh264"):
+        # 这两个编码器没有 crf 参数，用码率兜底；maxrate/bufsize 仍由调用方按源码率传入
+        return ["-b:v", "8M"]
+    return ["-preset", preset, "-crf", str(crf)]
+
+
+def _best_encoder_config(width: int, input_file: str, has_rotation: bool = False) -> tuple[list[str], str]:
+    # 与全局统一顺序一致（速度优先），QSV 额外使用全 GPU 缩放路径
+    encoder = resolve_h264_encoder()
+
+    if encoder == "h264_qsv":
         if has_rotation:
             # 视频带旋转元数据（如 rotation=180）时，不能走纯 GPU 路径
             # 因为 QSV 的 GPU 自动旋转只作用在 CPU 帧上
@@ -286,18 +334,11 @@ def _best_encoder_config(width: int, input_file: str, has_rotation: bool = False
             "QSV",
         )
 
-    if _test_encoder("h264_mf"):
-        return (
-            [ffmpeg_path, "-i", input_file,
-             "-vf", f"scale={width}:-1",
-             "-c:v", "h264_mf", "-y"],
-            "MediaFoundation",
-        )
     return (
         [ffmpeg_path, "-i", input_file,
          "-vf", f"scale={width}:-1",
-         "-c:v", "libx264", "-y"],
-        "CPU",
+         "-c:v", encoder, "-y"],
+        encoder,
     )
 
 

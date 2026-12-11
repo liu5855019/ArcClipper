@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from .errors import Cancelled
+from ..tools.video_utils import h264_quality_args, resolve_h264_encoder
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -301,6 +302,9 @@ def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, 
     ffmpeg, _ = _resolve_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("找不到 ffmpeg，无法生成标注视频")
+    encoder = resolve_h264_encoder()
+    if hooks is not None:
+        hooks.log(f"标注视频编码器: {encoder}")
 
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -331,7 +335,7 @@ def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, 
         "-f", "rawvideo", "-vcodec", "rawvideo",
         "-s", f"{out_w}x{out_h}", "-pix_fmt", "bgr24", "-r", str(fps),
         "-i", "-",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-c:v", encoder, *h264_quality_args(encoder, 23),
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         "-f", "mp4",
         str(part),
