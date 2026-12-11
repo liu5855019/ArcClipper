@@ -60,7 +60,12 @@ from codes.ui.common import (
     _task_log_path,
     _task_stem,
 )
-from codes.ui.widgets import _ImageView, _MergeThread, _PreviewThread
+from codes.ui.widgets import (
+    _DoubleClickFilter,
+    _ImageView,
+    _MergeThread,
+    _PreviewThread,
+)
 
 
 class TasksPageMixin:
@@ -858,14 +863,21 @@ class TasksPageMixin:
                 self.stage_table.setItem(row, 2, elapsed_item)
 
                 artifacts = _stage_artifacts(work, _task_stem(task), stage.get("key"), task.get("config") or {})
-                cell = self._build_artifact_cell(stage.get("key"), artifacts)
+                cell = self._build_artifact_cell(
+                    stage.get("key"),
+                    artifacts,
+                    on_open=lambda r=row: self._open_stage_row(r),
+                )
                 self.stage_table.setCellWidget(row, 3, cell)
                 self.stage_table.setRowHeight(row, max(28, min(cell.sizeHint().height() + 4, 116)))
         finally:
             self.stage_table.blockSignals(False)
 
-    def _build_artifact_cell(self, key, artifacts: list[Path]) -> QWidget:
+    def _build_artifact_cell(self, key, artifacts: list[Path], on_open=None) -> QWidget:
         """产物单元格：每个产物一行（文件名 + 大小 + 删除按钮），多了就滚动显示。"""
+        if key == "segments" and artifacts:
+            # 回合分段不逐个列文件，只显示分段目录本身；具体分段去「分段编辑」看。
+            artifacts = [artifacts[0].parent]
         cell = QWidget()
         outer = QVBoxLayout(cell)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -885,7 +897,7 @@ class TasksPageMixin:
             row = QHBoxLayout()
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(6)
-            name = QLabel(path.name)
+            name = QLabel(path.name + ("/" if path.is_dir() else ""))
             name.setToolTip(str(path))
             name.setStyleSheet("font-size:11px;")
             size = QLabel(_path_size_text(path))
@@ -918,6 +930,14 @@ class TasksPageMixin:
             outer.addWidget(scroll)
         else:
             outer.addWidget(content)
+
+        if on_open is not None:
+            # 单元格里的控件不会把双击冒泡给表格，这里统一装一个转发器；
+            # 删除按钮上的双击仍然只走按钮自己的逻辑。
+            forwarder = _DoubleClickFilter(on_open, cell)
+            for widget in (cell, content, *content.findChildren(QWidget)):
+                if not isinstance(widget, QPushButton):
+                    widget.installEventFilter(forwarder)
         return cell
 
     def _delete_artifact(self, path: Path, key) -> None:
@@ -969,7 +989,9 @@ class TasksPageMixin:
         scrollbar.setValue(scrollbar.maximum())
 
     def _on_stage_double_click(self, item: QTableWidgetItem) -> None:
-        row = item.row()
+        self._open_stage_row(item.row())
+
+    def _open_stage_row(self, row: int) -> None:
         key_item = self.stage_table.item(row, 0)
         if key_item is None or self._detail_task_path is None:
             return

@@ -5,9 +5,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QLabel
+
+
+class _DoubleClickFilter(QObject):
+    """把产物单元格里的双击转回阶段行，单元格控件会吞掉表格自身的双击事件。"""
+
+    def __init__(self, callback, parent=None) -> None:
+        super().__init__(parent)
+        self._callback = callback
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.MouseButtonDblClick:
+            self._callback()
+            return True
+        return False
 
 
 class _ImageView(QLabel):
