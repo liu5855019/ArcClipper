@@ -25,7 +25,7 @@ hiddenimports += [
     "codes.pipeline.clip_video",
     "codes.tools.video_to_frames",
     "codes.tools.video_utils",
-    "codes.analytics",
+    "codes.ui.anonymous_usage",
     "aptabase",
     "httpx",
 ]

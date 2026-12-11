@@ -10,8 +10,8 @@ import os
 import sys
 from pathlib import Path
 
-from codes.analytics import ensure_udid, track_app_started
 from codes.pipeline.paths import is_frozen, resource_root
+from codes.ui.anonymous_usage import ensure_udid, track_app_started
 
 APP_NAME = "ArcClipper"
 APP_VERSION = "1.0.0"

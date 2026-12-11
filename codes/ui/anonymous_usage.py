@@ -1,7 +1,6 @@
-# codes/analytics.py
-# Aptabase 匿名使用统计：只在应用启动时上报一次，不追踪具体操作。
-# UDID 存在 settings.json；事件只带 UDID 和是否打包，不含任何个人信息。
-# 上报在后台线程里完成，失败静默，绝不影响主流程。
+# codes/ui/anonymous_usage.py
+# Aptabase 匿名使用统计：只在应用启动时上报一次，不追踪具体操作
+# 只想知道还有没有人用, 这是更新的动力
 from __future__ import annotations
 
 import asyncio
