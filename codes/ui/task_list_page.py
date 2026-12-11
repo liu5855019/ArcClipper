@@ -1,0 +1,215 @@
+# codes/ui/task_list_page.py
+# 任务列表页：扫描任务目录、展示任务表格、进入详情、移除/清空列表与打开输出目录。
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QHeaderView,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from codes.pipeline import task as task_store
+from codes.ui.common import (
+    STATUS_COLORS,
+    _fmt_duration,
+    _page_header,
+    _status_text,
+    _task_key,
+)
+
+
+class TaskListPageMixin:
+    def _build_task_list_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        layout.addWidget(_page_header(
+            "任务列表",
+            "一个视频一条任务。双击任务进入详情，查看处理阶段、日志和产物。",
+        ))
+
+        toolbar = QHBoxLayout()
+        self.refresh_btn = QPushButton("刷新")
+        self.refresh_btn.clicked.connect(self._refresh_tasks)
+        self.remove_btn = QPushButton("从列表移除")
+        self.remove_btn.clicked.connect(self._remove_selected_tasks)
+        self.clear_btn = QPushButton("清空列表")
+        self.clear_btn.clicked.connect(self._clear_tasks)
+        toolbar.addWidget(self.refresh_btn)
+        toolbar.addWidget(self.remove_btn)
+        toolbar.addWidget(self.clear_btn)
+        toolbar.addStretch(1)
+        self.cancel_task_btn = QPushButton("取消当前任务")
+        self.cancel_task_btn.clicked.connect(self._cancel_run)
+        toolbar.addWidget(self.cancel_task_btn)
+        self.tasks_open_btn = QPushButton("打开输出目录")
+        self.tasks_open_btn.clicked.connect(self._open_output)
+        toolbar.addWidget(self.tasks_open_btn)
+        layout.addLayout(toolbar)
+
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["视频", "时长", "状态", "更新时间", "输出"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setAcceptDrops(False)
+        self.table.viewport().setAcceptDrops(False)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3, 4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.itemDoubleClicked.connect(self._on_table_double_click)
+        layout.addWidget(self.table, 1)
+        return page
+
+    def _refresh_row_status(self, task: dict) -> None:
+        if self._current_task_path is None:
+            return
+        for row in range(self.table.rowCount()):
+            if self._task_path_at_row(row) != self._current_task_path:
+                continue
+            item = self.table.item(row, 2)
+            if item is None:
+                item = QTableWidgetItem()
+                self.table.setItem(row, 2, item)
+            item.setText(_status_text(task))
+            color = STATUS_COLORS.get(str(task.get("status") or ""))
+            if color:
+                item.setForeground(QColor(color))
+            return
+
+    def _refresh_tasks(self) -> None:
+        self._scanned_root = ""
+        self._refresh_task_table()
+
+    def _refresh_task_table(self) -> None:
+        root = self._out_root()
+        if root and root != self._scanned_root:
+            for task_path, task in task_store.scan_tasks(root):
+                # 不覆盖本次会话里正在更新的任务（尤其是当前运行中的任务）。
+                self._task_by_path.setdefault(_task_key(task_path), task)
+            self._scanned_root = root
+        self._fill_task_table()
+
+    def _fill_task_table(self) -> None:
+        selected = self._selected_task_path()
+        items = sorted(
+            self._task_by_path.items(),
+            key=lambda item: str(item[1].get("updated_at", "")),
+            reverse=True,
+        )
+
+        self.table.blockSignals(True)
+        try:
+            self.table.setRowCount(0)
+            for row, (task_path, task) in enumerate(items):
+                self.table.insertRow(row)
+                video = task.get("video") or {}
+                name = str(video.get("name") or Path(str(video.get("path", ""))).name or "未命名")
+                name_item = QTableWidgetItem(name)
+                name_item.setData(Qt.ItemDataRole.UserRole, task_path)
+                name_item.setToolTip(str(video.get("path", "")))
+                self.table.setItem(row, 0, name_item)
+
+                duration_item = QTableWidgetItem(_fmt_duration(video.get("duration")))
+                self.table.setItem(row, 1, duration_item)
+
+                status = str(task.get("status") or task_store.STATUS_PENDING)
+                status_item = QTableWidgetItem(_status_text(task))
+                color = STATUS_COLORS.get(status)
+                if color:
+                    status_item.setForeground(QColor(color))
+                self.table.setItem(row, 2, status_item)
+
+                updated = str(task.get("updated_at", "")).replace("T", " ")[:19]
+                self.table.setItem(row, 3, QTableWidgetItem(updated))
+
+                result = task.get("result") or {}
+                output = result.get("output")
+                output_name = Path(str(output)).name if output else ""
+                self.table.setItem(row, 4, QTableWidgetItem(output_name))
+        finally:
+            self.table.blockSignals(False)
+
+        if selected:
+            self._select_task(selected)
+
+    def _selected_task_path(self) -> str | None:
+        rows = {index.row() for index in self.table.selectedIndexes()}
+        if len(rows) != 1:
+            return None
+        return self._task_path_at_row(rows.pop())
+
+    def _task_path_at_row(self, row: int) -> str | None:
+        item = self.table.item(row, 0)
+        return str(item.data(Qt.ItemDataRole.UserRole)) if item else None
+
+    def _select_task(self, task_path: str | None) -> None:
+        if not task_path:
+            return
+        for row in range(self.table.rowCount()):
+            if self._task_path_at_row(row) == task_path:
+                self.table.selectRow(row)
+                return
+
+    def _on_table_double_click(self, item: QTableWidgetItem) -> None:
+        task_path = self._task_path_at_row(item.row())
+        if task_path:
+            self._open_task_detail(task_path)
+
+    def _remove_selected_tasks(self) -> None:
+        if self.worker.is_running():
+            return
+        rows = sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True)
+        for row in rows:
+            path = self._task_path_at_row(row)
+            if path:
+                self._task_by_path.pop(path, None)
+                if path == self._current_task_path:
+                    self._current_task_path = None
+                if path == self._detail_task_path:
+                    self._detail_task_path = None
+                    self.tasks_stack.setCurrentIndex(0)
+        self._fill_task_table()
+
+    def _clear_tasks(self) -> None:
+        if self.worker.is_running():
+            return
+        self._task_by_path.clear()
+        self._current_task_path = None
+        self._detail_task_path = None
+        self.tasks_stack.setCurrentIndex(0)
+        self._scanned_root = self._out_root()
+        self._fill_task_table()
+
+    def _open_selected_work_dir(self) -> None:
+        if self._detail_task_path is not None:
+            self._open_detail_work_dir()
+            return
+        target = self._current_work
+        task_path = self._selected_task_path()
+        if task_path:
+            target = Path(task_path).parent
+        if target is None or not target.exists():
+            target = Path(self._out_root()) if self._out_root() else None
+        if target is None or not target.exists():
+            QMessageBox.information(self, "还没有输出", "还没有生成任何结果。")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+    def _open_output(self) -> None:
+        self._open_selected_work_dir()

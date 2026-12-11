@@ -1,5 +1,6 @@
 # codes/ui/window.py
 # 主窗口骨架：侧边栏 + 页面栈 + 底部状态栏；具体页面在 codes/ui/start_page.py、codes/ui/tasks_page.py、codes/ui/settings_page.py。
+# 其中 tasks_page.py 由任务列表、任务详情、分段编辑三个子页（task_list_page / task_detail_page / segment_editor_page）组合而成。
 # 界面只做协调，实际处理在 codes.pipeline.worker 子进程里。
 
 from __future__ import annotations

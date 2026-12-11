@@ -1,0 +1,306 @@
+# codes/ui/segment_editor_page.py
+# 分段编辑页：逐段播放、删除分段、按剩余分段重新合成成片。
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtWidgets import (
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from codes.pipeline import task as task_store
+from codes.pipeline.clip import delete_segment, segment_duration, segment_span
+from codes.ui.common import _segment_files, _task_stem
+from codes.ui.widgets import _MergeThread
+
+
+class SegmentEditorPageMixin:
+    def _build_segment_editor_page(self) -> QWidget:
+        """分段编辑页：上面播放当前分段，下面横排列出所有分段。"""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        header = QHBoxLayout()
+        self.segment_back_btn = QPushButton("← 返回任务详情")
+        self.segment_back_btn.clicked.connect(self._close_segment_editor)
+        header.addWidget(self.segment_back_btn)
+        self.segment_title = QLabel("分段编辑")
+        self.segment_title.setStyleSheet("font-size:18px; font-weight:bold;")
+        header.addWidget(self.segment_title, 1)
+        self.segment_merge_btn = QPushButton("重新合成")
+        self.segment_merge_btn.setToolTip("按当前剩余的分段重新合成成片。")
+        self.segment_merge_btn.clicked.connect(self._remerge_segments)
+        header.addWidget(self.segment_merge_btn)
+        self.segment_delete_btn = QPushButton("删除该分段")
+        self.segment_delete_btn.setToolTip("删除当前选中的分段，成片需要点「重新合成」才会更新。")
+        self.segment_delete_btn.clicked.connect(self._delete_selected_segment)
+        self.segment_delete_btn.setEnabled(False)
+        header.addWidget(self.segment_delete_btn)
+        layout.addLayout(header)
+
+        self.segment_player = QMediaPlayer(self)
+        self.segment_audio = QAudioOutput(self)
+        self.segment_player.setAudioOutput(self.segment_audio)
+        self.segment_video = QVideoWidget()
+        self.segment_video.setMinimumHeight(260)
+        self.segment_player.setVideoOutput(self.segment_video)
+        layout.addWidget(self.segment_video, 1)
+
+        controls = QHBoxLayout()
+        self.segment_play_btn = QPushButton("播放")
+        self.segment_play_btn.clicked.connect(self._toggle_segment_play)
+        controls.addWidget(self.segment_play_btn)
+        self.segment_slider = QSlider(Qt.Orientation.Horizontal)
+        self.segment_slider.setRange(0, 0)
+        self.segment_slider.sliderMoved.connect(self._on_segment_slider_moved)
+        controls.addWidget(self.segment_slider, 1)
+        self.segment_time_label = QLabel("0:00.0 / 0:00.0")
+        self.segment_time_label.setStyleSheet("color:#6e7781;")
+        controls.addWidget(self.segment_time_label)
+        layout.addLayout(controls)
+
+        listing = QGroupBox("所有分段")
+        listing_layout = QVBoxLayout(listing)
+        self.segment_hint = QLabel("点击下面的分段即可在上方播放。")
+        self.segment_hint.setStyleSheet("color:#8c959f; font-size:11px;")
+        listing_layout.addWidget(self.segment_hint)
+        self.segment_scroll = QScrollArea()
+        self.segment_scroll.setWidgetResizable(True)
+        self.segment_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.segment_scroll.setFixedHeight(96)
+        self.segment_strip = QWidget()
+        self.segment_strip_layout = QHBoxLayout(self.segment_strip)
+        self.segment_strip_layout.setContentsMargins(2, 2, 2, 2)
+        self.segment_strip_layout.setSpacing(6)
+        self.segment_strip_layout.addStretch(1)
+        self.segment_scroll.setWidget(self.segment_strip)
+        listing_layout.addWidget(self.segment_scroll)
+        layout.addWidget(listing)
+
+        self._segment_paths: list[Path] = []
+        self._segment_buttons: list[QPushButton] = []
+        self._segment_work: Path | None = None
+        self._segment_selected: Path | None = None
+        self._merge_thread: _MergeThread | None = None
+
+        self.segment_player.positionChanged.connect(self._on_segment_position)
+        self.segment_player.durationChanged.connect(self._on_segment_duration)
+        self.segment_player.playbackStateChanged.connect(self._on_segment_state)
+        return page
+
+    def _open_segment_editor(self) -> None:
+        if self._detail_task_path is None:
+            return
+        task = self._task_by_path.get(self._detail_task_path)
+        if task is None:
+            return
+        self._segment_work = Path(self._detail_task_path).parent
+        self.segment_title.setText(f"分段编辑 - {_task_stem(task)}")
+        self.segment_hint.setText("点击下面的分段即可在上方播放；删除后点「重新合成」更新成片。")
+        self._load_segment_strip()
+        self.tasks_stack.setCurrentIndex(2)
+        self._update_actions()
+
+    def _load_segment_strip(self) -> None:
+        while self.segment_strip_layout.count():
+            item = self.segment_strip_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._segment_buttons = []
+        self._segment_paths = _segment_files(self._segment_work) if self._segment_work else []
+
+        if not self._segment_paths:
+            empty = QLabel("还没有分段文件，先跑完「回合分段」阶段。")
+            empty.setStyleSheet("color:#8c959f;")
+            self.segment_strip_layout.addWidget(empty)
+            self.segment_strip_layout.addStretch(1)
+            self._segment_selected = None
+            self.segment_delete_btn.setEnabled(False)
+            self.segment_merge_btn.setEnabled(False)
+            self._stop_segment_player()
+            return
+
+        for index, path in enumerate(self._segment_paths):
+            span = segment_span(path)
+            text = f"{index + 1}."
+            if span is not None:
+                text += f" {_fmt_seconds(span[0])}"
+            duration = segment_duration(path)
+            if duration is not None:
+                text += f" · {duration:.1f}s"
+            button = QPushButton(text)
+            button.setCheckable(True)
+            button.setToolTip(str(path))
+            button.setMinimumWidth(88)
+            button.clicked.connect(lambda _=False, p=path: self._select_segment(p))
+            self.segment_strip_layout.addWidget(button)
+            self._segment_buttons.append(button)
+        self.segment_strip_layout.addStretch(1)
+        self.segment_merge_btn.setEnabled(True)
+        self._select_segment(self._segment_paths[0], autoplay=False)
+
+    def _select_segment(self, path: Path, autoplay: bool = True) -> None:
+        self._segment_selected = Path(path)
+        for button, candidate in zip(self._segment_buttons, self._segment_paths):
+            button.setChecked(candidate == path)
+        self.segment_delete_btn.setEnabled(path.is_file())
+        if autoplay:
+            self.segment_player.setSource(QUrl.fromLocalFile(str(path)))
+            self.segment_player.play()
+
+    def _toggle_segment_play(self) -> None:
+        if not self.segment_player.source().toLocalFile():
+            if self._segment_paths:
+                self._select_segment(self._segment_paths[0])
+            return
+        if self.segment_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.segment_player.pause()
+        else:
+            self.segment_player.play()
+
+    def _on_segment_slider_moved(self, value: int) -> None:
+        self.segment_player.setPosition(int(value))
+
+    def _on_segment_position(self, value: int) -> None:
+        if not self.segment_slider.isSliderDown():
+            self.segment_slider.setValue(int(value))
+        self._update_segment_time()
+
+    def _on_segment_duration(self, value: int) -> None:
+        self.segment_slider.setRange(0, int(value))
+        self._update_segment_time()
+
+    def _on_segment_state(self, state) -> None:
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        self.segment_play_btn.setText("暂停" if playing else "播放")
+
+    def _update_segment_time(self) -> None:
+        position = self.segment_player.position() / 1000.0
+        duration = self.segment_player.duration() / 1000.0
+        self.segment_time_label.setText(f"{_fmt_seconds(position)} / {_fmt_seconds(duration)}")
+
+    def _stop_segment_player(self) -> None:
+        self.segment_player.stop()
+        self.segment_player.setSource(QUrl())
+        self.segment_play_btn.setText("播放")
+        self.segment_slider.setRange(0, 0)
+        self._update_segment_time()
+
+    def _close_segment_editor(self) -> None:
+        self._stop_segment_player()
+        self.tasks_stack.setCurrentIndex(1)
+        task = self._task_by_path.get(self._detail_task_path) if self._detail_task_path else None
+        if task is not None:
+            self._render_detail(task)
+        self._update_actions()
+
+    def _delete_selected_segment(self) -> None:
+        path = self._segment_selected
+        if path is None or not path.is_file():
+            return
+        answer = QMessageBox.question(
+            self, "删除分段", f"确定删除这个分段吗？\n{path.name}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if Path(self.segment_player.source().toLocalFile()) == path:
+            self._stop_segment_player()
+        if not delete_segment(path):
+            QMessageBox.warning(self, "删除失败", f"删不掉这个分段：\n{path}")
+            return
+        self._mark_segment_stage_stale()
+        self._load_segment_strip()
+        self.segment_hint.setText("已删除分段，点「重新合成」把成片更新为剩余分段。")
+
+    def _remerge_segments(self) -> None:
+        if self._segment_work is None or self._detail_task_path is None or self._merge_thread is not None:
+            return
+        if not self._segment_paths:
+            QMessageBox.information(self, "没有分段", "没有可合成的分段文件。")
+            return
+        task = self._task_by_path.get(self._detail_task_path) or {}
+        merged = self._segment_work / f"{_task_stem(task)}_cliped.mp4"
+        thread = _MergeThread(self._segment_work, merged, self)
+        self._merge_thread = thread
+        self.segment_merge_btn.setEnabled(False)
+        self.segment_hint.setText("正在按剩余分段合成…")
+        queued = Qt.ConnectionType.QueuedConnection
+        thread.done.connect(lambda out: self._merge_done(out), queued)
+        thread.failed.connect(lambda message: self._merge_failed(message), queued)
+        thread.finished.connect(lambda: self._merge_finished(thread), queued)
+        thread.start()
+
+    def _merge_done(self, out_path: Path) -> None:
+        task = self._task_by_path.get(self._detail_task_path) if self._detail_task_path else None
+        if task is None:
+            return
+        result = dict(task.get("result") or {})
+        result["output"] = str(out_path)
+        task["result"] = result
+        for stage in task.get("stages") or []:
+            if stage.get("key") == "merge":
+                stage["status"] = "已完成"
+                stage["elapsed"] = None
+                stage["message"] = "手动重新合成"
+        work = Path(self._detail_task_path).parent
+        task_store.save_task(work, task)
+        self.segment_hint.setText(f"合成完成：{Path(out_path).name}")
+        self._render_detail(task)
+
+    def _merge_failed(self, message: str) -> None:
+        self.segment_hint.setText("合成失败，详见日志。")
+        QMessageBox.warning(self, "合成失败", message)
+
+    def _merge_finished(self, thread: _MergeThread) -> None:
+        if thread is self._merge_thread:
+            self._merge_thread = None
+            self.segment_merge_btn.setEnabled(bool(self._segment_paths))
+        thread.deleteLater()
+
+    def _mark_segment_stage_stale(self) -> None:
+        """删掉分段后成片就过期了：只把「合成成片」标回等待中。
+
+        「回合分段」阶段不重置——它的缓存签名不含分段列表，
+        续跑时会直接复用（不会把用户删掉的分段又生成回来）。
+        只有分段全删光时，它下次运行会因「产物不存在」自动重跑。
+        """
+        task = self._task_by_path.get(self._detail_task_path) if self._detail_task_path else None
+        if task is None:
+            return
+        for stage in task.get("stages") or []:
+            if stage.get("key") == "merge":
+                stage["status"] = "等待中"
+                stage["elapsed"] = None
+        if not _segment_files(Path(self._detail_task_path).parent):
+            for stage in task.get("stages") or []:
+                if stage.get("key") == "segments":
+                    stage["status"] = "等待中"
+                    stage["elapsed"] = None
+        task_store.save_task(Path(self._detail_task_path).parent, task)
+
+
+def _fmt_seconds(seconds) -> str:
+    """秒数转 m:ss.s，用于分段列表和播放进度。"""
+    try:
+        value = max(float(seconds), 0.0)
+    except (TypeError, ValueError):
+        return "0:00.0"
+    minutes, rest = divmod(value, 60)
+    return f"{int(minutes)}:{rest:04.1f}"
