@@ -25,6 +25,9 @@ hiddenimports += [
     "codes.pipeline.clip_video",
     "codes.tools.video_to_frames",
     "codes.tools.video_utils",
+    "codes.analytics",
+    "aptabase",
+    "httpx",
 ]
 
 # 把模型一起打进去（models/ 已被 .gitignore 忽略，只在本地存在）

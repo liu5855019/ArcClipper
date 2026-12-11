@@ -24,6 +24,9 @@ tqdm==4.70.1
 # 日志
 loguru==0.8.0
 
+aptabase==0.1.0
+httpx==0.29.0
+
 # 桌面界面（LGPL，闭源分发可用）
 PySide6==6.12.1
 

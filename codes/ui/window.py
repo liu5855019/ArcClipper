@@ -32,9 +32,9 @@ from codes.ui.worker_client import PipelineProcess
 
 
 class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, settings: AppSettings | None = None) -> None:
         super().__init__()
-        self.settings = AppSettings()
+        self.settings = settings if settings is not None else AppSettings()
         self.worker = PipelineProcess(self)
         self.worker.event.connect(self._on_event)
         self.worker.finished.connect(self._on_finished)

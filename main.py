@@ -10,7 +10,8 @@ import os
 import sys
 from pathlib import Path
 
-from codes.pipeline.paths import resource_root
+from codes.analytics import ensure_udid, track_app_started
+from codes.pipeline.paths import is_frozen, resource_root
 
 APP_NAME = "ArcClipper"
 APP_VERSION = "1.0.0"
@@ -87,9 +88,16 @@ def main(argv=None) -> int:
     app.setStyle("Fusion")
     app.setFont(QFont("Microsoft YaHei UI", 10))
 
+    # 匿名使用统计：只上报启动事件，smoke-test 不上报，失败静默。
+    from codes.ui.app_settings import AppSettings
+
+    settings = AppSettings()
+    if "--smoke-test" not in argv:
+        track_app_started(APP_VERSION, packaged=is_frozen(), udid=ensure_udid(settings))
+
     from codes.ui.window import MainWindow
 
-    window = MainWindow()
+    window = MainWindow(settings)
     window.show()
 
     if "--smoke-test" in argv:
