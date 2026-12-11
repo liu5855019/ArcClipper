@@ -1,0 +1,15 @@
+# 默认统一使用 LF 换行（覆盖 core.autocrlf 的检出转换）
+* text=auto eol=lf
+
+# 二进制文件不做换行转换
+*.pt   binary
+*.pth  binary
+*.onnx binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.ico  binary
+*.exe  binary
+*.mp4  binary
+*.mkv  binary
+*.mov  binary
