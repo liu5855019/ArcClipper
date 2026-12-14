@@ -94,7 +94,7 @@ class StartPageMixin:
 
         layout.addWidget(_page_header(
             "任务",
-            "视频已锁定。确认选区与参数后点『开始任务』；点『取消保存』会删除这条任务。",
+            "确认选区与参数后点『开始任务』；"
         ))
         layout.addLayout(self._build_step_bar())
 
@@ -162,6 +162,13 @@ class StartPageMixin:
         layout.addWidget(self.roi_editor, 1)
 
         nav = QHBoxLayout()
+        # 第一步也可以取消保存：删除已落盘的 task.json，任务从列表消失。
+        self.cancel_video_btn = QPushButton("取消保存")
+        self.cancel_video_btn.setToolTip(
+            "新任务：删除 task.json，任务从列表消失；编辑已有任务：只放弃未保存的改动。"
+        )
+        self.cancel_video_btn.clicked.connect(self._cancel_config)
+        nav.addWidget(self.cancel_video_btn)
         nav.addStretch(1)
         self.next_btn = QPushButton("下一步：确认信息")
         self.next_btn.setMinimumHeight(38)
@@ -239,7 +246,9 @@ class StartPageMixin:
         self.back_btn.clicked.connect(lambda: self._go_step(0))
         nav.addWidget(self.back_btn)
         self.cancel_btn = QPushButton("取消保存")
-        self.cancel_btn.setToolTip("删除这条任务的 task.json，任务从列表消失（工作目录里的其它文件不动）。")
+        self.cancel_btn.setToolTip(
+            "新任务：删除 task.json，任务从列表消失；编辑已有任务：只放弃未保存的改动。"
+        )
         self.cancel_btn.clicked.connect(self._cancel_config)
         nav.addWidget(self.cancel_btn)
         nav.addStretch(1)
@@ -271,6 +280,7 @@ class StartPageMixin:
 
     def _exit_edit_mode(self) -> None:
         self._edit_task_path = None
+        self._new_task_editing = False
         if hasattr(self, "edit_banner"):
             self.edit_banner.setVisible(False)
         if hasattr(self, "start_btn"):
@@ -306,8 +316,11 @@ class StartPageMixin:
 
         # 先按普通流程载入视频，再锁定视频地址并恢复任务参数。
         self._edit_task_path = None
+        self._new_task_editing = False
         self._set_video(video)
         self._edit_task_path = task_path
+        # 只有「新建任务」才允许取消时删 task.json；编辑已有任务只放弃改动。
+        self._new_task_editing = bool(new)
 
         roi = task.get("roi") or cfg.roi or []
         if MIN_ROI_POINTS <= len(roi) <= MAX_ROI_POINTS:
@@ -453,12 +466,30 @@ class StartPageMixin:
         self._update_actions()
 
     def _cancel_config(self) -> None:
-        """取消保存：删除这条任务的 task.json，任务从列表消失。"""
+        """取消保存：新任务删除 task.json；编辑已有任务只放弃未保存的改动。"""
         if self.worker.is_running():
             return
         path = self._edit_task_path
-        if not path:
+        if not path or not Path(path).is_file():
             return
+
+        if not self._new_task_editing:
+            # 编辑已有任务：task.json 和视频都保留，只是不写回这次的选区和参数。
+            answer = QMessageBox.question(
+                self,
+                "取消保存",
+                "放弃这次编辑？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self._exit_edit_mode()
+            self._clear_video()
+            self._go_page(1)
+            self._open_task_detail(_task_key(path))
+            return
+
         answer = QMessageBox.question(
             self,
             "取消保存",
@@ -572,6 +603,7 @@ class StartPageMixin:
         self.next_btn.setEnabled(not running and has_video)
         self.back_btn.setEnabled(not running and step == 1)
         self.cancel_btn.setEnabled(not running and editing)
+        self.cancel_video_btn.setEnabled(not running and editing)
         self.start_btn.setEnabled(
             not running and has_video and self._env_ok and step == 1
             and not self._roi_problems

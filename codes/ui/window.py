@@ -62,6 +62,7 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
         self._scanned_root = ""
         self._detail_task_path: str | None = None
         self._edit_task_path: str | None = None
+        self._new_task_editing = False
 
         self._env_timer = QTimer(self)
         self._env_timer.setSingleShot(True)
