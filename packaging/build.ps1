@@ -19,11 +19,11 @@ if (-not (Test-Path $Python)) {
     throw "找不到 $Python，请先运行 .\setup.ps1"
 }
 
-# Release 自带 ffmpeg，避免用户还要自己安装
+# Release 建议自带 ffmpeg，避免用户还要自己安装；
 $FfmpegBin = Join-Path $PSScriptRoot "ffmpeg\bin"
 if (-not (Test-Path (Join-Path $FfmpegBin "ffmpeg.exe")) -or
     -not (Test-Path (Join-Path $FfmpegBin "ffprobe.exe"))) {
-    throw "找不到 $FfmpegBin\ffmpeg.exe / ffprobe.exe。请把 FFmpeg shared 构建解压到 packaging\ffmpeg（保留 bin 和 DLL）"
+    Write-Warning "找不到 $FfmpegBin\ffmpeg.exe / ffprobe.exe，打出的包不自带 ffmpeg，用户需要自己安装。请把 FFmpeg shared 构建解压到 packaging\ffmpeg（保留 bin 和 DLL）"
 }
 
 $PyInstallerArgs = @("--noconfirm", "--distpath", (Join-Path $PSScriptRoot "dist"), "--workpath", (Join-Path $PSScriptRoot "build"))
