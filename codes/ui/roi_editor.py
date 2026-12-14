@@ -215,7 +215,6 @@ class RoiEditor(QWidget):
         super().__init__(parent)
         self._video: Path | None = None
         self._duration = 0.0
-        self._fps = 0.0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -283,10 +282,6 @@ class RoiEditor(QWidget):
             self._duration = float(duration or 0.0)
         except (TypeError, ValueError):
             self._duration = 0.0
-        try:
-            self._fps = float(info.get("fps") or 0.0)
-        except (TypeError, ValueError):
-            self._fps = 0.0
         self.slider.blockSignals(True)
         self.slider.setValue(self._seconds_to_slider(frame_seconds if frame_seconds is not None else self._duration / 2.0))
         self.slider.blockSignals(False)
@@ -299,7 +294,6 @@ class RoiEditor(QWidget):
     def clear(self) -> None:
         self._video = None
         self._duration = 0.0
-        self._fps = 0.0
         self.canvas.clear()
         self._sync_count_combo()
         self.status_label.setText("")
@@ -323,10 +317,9 @@ class RoiEditor(QWidget):
         return self._preview_seconds()
 
     def frame_state(self) -> dict:
-        """{seconds, index}，直接写进 task.json 的 roi_frame。"""
+        """{"seconds"}，直接写进 task.json 的 roi_frame。"""
         seconds = max(self._preview_seconds(), 0.0)
-        index = round(seconds * self._fps) if self._fps > 0 else 0
-        return {"seconds": round(seconds, 3), "index": max(index, 0)}
+        return {"seconds": round(seconds, 3)}
 
     def set_frame_seconds(self, seconds: float) -> None:
         """回到之前记录的那一帧（时间点会被夹在视频范围内）。"""

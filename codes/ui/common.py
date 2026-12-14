@@ -63,15 +63,8 @@ def _default_roi_frame(info: dict | None) -> dict:
         duration = float(info.get("duration") or 0.0)
     except (TypeError, ValueError):
         duration = 0.0
-    try:
-        fps = float(info.get("fps") or 0.0)
-    except (TypeError, ValueError):
-        fps = 0.0
     seconds = max(duration / 2.0, 0.0)
-    return {
-        "seconds": round(seconds, 3),
-        "index": round(seconds * fps) if fps > 0 else 0,
-    }
+    return {"seconds": round(seconds, 3)}
 
 # ======================================================================
 def _task_key(path: str | Path) -> str:

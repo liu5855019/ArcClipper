@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .config import MANIFEST_NAME, PipelineConfig
+from .config import PipelineConfig
 from .errors import Cancelled
 from .selfcheck import probe_video
 
@@ -147,22 +147,6 @@ def _newest_frames(work: Path) -> Path | None:
         key=lambda p: p.name,
     )
     return dirs[-1] if dirs else None
-
-
-def _save_manifest(work: Path, cfg: PipelineConfig) -> None:
-    """记录工作目录对应的视频来源（给 resolve_work_dir 用）；不再保存阶段签名。"""
-    data = {
-        "version": 1,
-        "video": str(Path(cfg.video_path)),
-        "updated": datetime.now().isoformat(timespec="seconds"),
-    }
-    path = work / MANIFEST_NAME
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
-    except OSError:
-        pass
 
 
 def _check_cancel(cancel) -> None:
@@ -611,8 +595,6 @@ def run_pipeline(cfg: PipelineConfig, hooks: Hooks | None = None, cancel=None) -
 
         hooks.stage(stage.key, stage.label, "done", index, total,
                     elapsed=round(time.time() - t0, 1))
-
-    _save_manifest(work, cfg)
 
     segments = [path for path in _segment_files(work) if _ready_video(path)]
     rallies = _count_rallies(ctx, hooks)

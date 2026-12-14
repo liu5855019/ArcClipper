@@ -6,7 +6,6 @@ import json
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-MANIFEST_NAME = "manifest.json"
 TASK_NAME = "task.json"
 
 # 选区多边形的顶点数范围：用户可以在界面上选 4 / 5 / 6 个点。
@@ -197,30 +196,18 @@ def _segments_intersect(a, b, c, d) -> bool:
     return straddles(a, b, c, d) and straddles(c, d, a, b)
 
 
-def load_manifest(work_dir: str | Path) -> dict:
-    path = Path(work_dir) / MANIFEST_NAME
-    if not path.is_file():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
 def _recorded_video(work_dir: Path) -> str:
-    """工作目录里记录的视频来源：优先 manifest.json，其次 task.json。"""
-    recorded = str(load_manifest(work_dir).get("video", "")).strip()
-    if recorded:
-        return recorded
+    """工作目录里记录的视频来源：以 task.json 为准。"""
     task_path = work_dir / TASK_NAME
-    if task_path.is_file():
-        try:
-            task = json.loads(task_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            task = {}
-        if isinstance(task, dict):
-            return str((task.get("video") or {}).get("path", "")).strip()
-    return ""
+    if not task_path.is_file():
+        return ""
+    try:
+        task = json.loads(task_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(task, dict):
+        return ""
+    return str((task.get("video") or {}).get("path", "")).strip()
 
 
 def resolve_work_dir(out_root: str | Path, video_path: str | Path) -> Path:

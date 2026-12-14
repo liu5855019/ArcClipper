@@ -84,7 +84,6 @@ class TasksPageMixin(TaskListPageMixin, TaskDetailPageMixin, SegmentEditorPageMi
 
         task["status"] = task_store.STATUS_RUNNING
         task["error"] = None
-        task["stage"] = ""
         task["result"] = None
         task["progress"] = 0
         task["config"] = cfg.to_dict()
@@ -207,7 +206,6 @@ class TasksPageMixin(TaskListPageMixin, TaskDetailPageMixin, SegmentEditorPageMi
                      "status": "等待中", "elapsed": None, "message": ""}
                     for item in self._stages
                 ]
-                task["stage"] = "准备"
                 self._save_current_task()
                 self._refresh_detail_live(task)
             self._set_busy(False)
@@ -266,7 +264,6 @@ class TasksPageMixin(TaskListPageMixin, TaskDetailPageMixin, SegmentEditorPageMi
         message = event.get("message")
         if message:
             stage["message"] = message
-        task["stage"] = event.get("label", "")
 
     def _on_stage(self, event: dict) -> None:
         label = event.get("label", "")
@@ -348,7 +345,6 @@ class TasksPageMixin(TaskListPageMixin, TaskDetailPageMixin, SegmentEditorPageMi
                 tail = self.worker.bootstrap_tail()
                 if tail:
                     self._append_log("[子进程启动日志]\n" + tail)
-            task["stage"] = ""
             task["progress"] = 100 if done else 0
             self._save_current_task()
 
