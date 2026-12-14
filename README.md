@@ -25,13 +25,13 @@
 
   ```
 
-- 方法二: 下载 release
+- 方法二: 下载 release (推荐)
   - 地址: [Releases](https://github.com/liu5855019/ArcClipper/releases)
 
 
 
 ## 环境要求
-- 下载Release:
+- 下载 Release:
   - Windows 10 / 11（64 位，仅支持 Windows）
   - **不再需要单独安装 FFmpeg**，安装包已内置
 
@@ -53,3 +53,5 @@
 ![](assets/page_start.png)
 ![](assets/page_debug.png)
 
+
+.\gh.exe release upload v1.1.0 "C:\WorkSpace\github\ArcClipper1\packaging\dist\ArcClipper_win_c_v1.1.0.zip" --clobber -R liu5855019/ArcClipper --verbose
