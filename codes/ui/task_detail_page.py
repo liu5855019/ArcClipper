@@ -190,6 +190,7 @@ class TaskDetailPageMixin:
             return
 
         cfg = PipelineConfig.from_dict(task.get("config") or {})
+        self._apply_global_models(cfg)
         cfg.video_path = video_path
         cfg.work_dir = str(Path(self._detail_task_path).parent)
         roi = task.get("roi") or cfg.roi

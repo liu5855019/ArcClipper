@@ -228,7 +228,7 @@ class StartPageMixin:
         params_box = QGroupBox("本视频参数")
         params_layout = QVBoxLayout(params_box)
         note_row = QHBoxLayout()
-        note = QLabel("默认来自『设置』页模板；每个视频可以单独修改。")
+        note = QLabel("默认来自『设置』页模板；每个视频可以单独修改。检测 / 动作模型固定使用内置默认。")
         note.setStyleSheet("color:#6e7781;")
         note_row.addWidget(note, 1)
         self.template_btn = QPushButton("从模板重置")
@@ -413,6 +413,7 @@ class StartPageMixin:
 
         info = probe_video(video) or {}
         cfg = PipelineConfig.from_dict(self._params_template())
+        self._apply_global_models(cfg)
         cfg.video_path = str(video)
         cfg.work_dir = str(work)
         cfg.roi = _default_roi()
@@ -660,6 +661,7 @@ class StartPageMixin:
 
         out_root = self._out_root()
         cfg = PipelineConfig.from_dict(self.task_params.values())
+        self._apply_global_models(cfg)
         cfg.video_path = str(self._video)
         cfg.work_dir = str(resolve_work_dir(out_root, self._video))
         cfg.roi = self.roi_editor.points()

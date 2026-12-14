@@ -6,12 +6,9 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -20,7 +17,6 @@ from PySide6.QtWidgets import (
 )
 
 from codes.pipeline.config import ClipParams, PipelineConfig
-from codes.pipeline.paths import default_action_model, default_detect_model
 
 
 class ParamsPanel(QScrollArea):
@@ -32,8 +28,6 @@ class ParamsPanel(QScrollArea):
         self.widgets: dict[str, QWidget] = {}
         # 配置项标题 -> QLabel；用来统一挂悬停注释。
         self.labels: dict[str, QLabel] = {}
-        # 需要跟着「编辑 / 只读」一起切换的额外按钮（模型浏览…）。
-        self._browse_buttons: list[QPushButton] = []
         self._editable = True
 
         body = QWidget()
@@ -43,7 +37,7 @@ class ParamsPanel(QScrollArea):
 
         outer.addWidget(self._build_basic())
         outer.addWidget(self._build_clip())
-        outer.addWidget(self._build_models())
+        outer.addWidget(self._build_run())
         outer.addStretch(1)
 
         self.reset_btn = QPushButton("恢复默认参数")
@@ -101,25 +95,9 @@ class ParamsPanel(QScrollArea):
 
         return box
 
-    def _build_models(self) -> QGroupBox:
-        box = QGroupBox("模型与运行")
+    def _build_run(self) -> QGroupBox:
+        box = QGroupBox("运行")
         form = QFormLayout(box)
-
-        self.widgets["detect_model"] = QLineEdit()
-        self.widgets["detect_model"].setToolTip("yolo26n.pt 人物检测模型；只检测 person，再按选区筛选运动员。")
-        self._add_row(
-            form, "detect_model", "检测模型",
-            self._file_row(self.widgets["detect_model"], "选择检测模型"),
-            self.widgets["detect_model"].toolTip(),
-        )
-
-        self.widgets["action_model"] = QLineEdit()
-        self.widgets["action_model"].setToolTip("球员动作分类模型（乒乓球左推右攻等动作标签）。")
-        self._add_row(
-            form, "action_model", "动作模型",
-            self._file_row(self.widgets["action_model"], "选择动作模型"),
-            self.widgets["action_model"].toolTip(),
-        )
 
         self.widgets["annotate"] = QCheckBox("生成标注视频（人物框 / 选区 / 动作，较慢）")
         self.widgets["annotate"].setToolTip("勾选后生成带人物框、选区、动作标签的标注视频，速度较慢。")
@@ -150,8 +128,6 @@ class ParamsPanel(QScrollArea):
         self._editable = bool(editable)
         for widget in self.widgets.values():
             widget.setEnabled(self._editable)
-        for button in self._browse_buttons:
-            button.setEnabled(self._editable)
         self.reset_btn.setEnabled(self._editable)
 
     def _spin(self, minimum: int, maximum: int, value: int, step: int = 1, suffix: str = "") -> QSpinBox:
@@ -176,28 +152,6 @@ class ParamsPanel(QScrollArea):
         widget.valueChanged.connect(self.changed)
         return widget
 
-    def _file_row(self, edit: QLineEdit, title: str) -> QWidget:
-        container = QWidget()
-        layout = QHBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        layout.addWidget(edit, 1)
-
-        button = QPushButton("浏览…")
-        button.setAutoDefault(False)
-        button.clicked.connect(lambda: self._browse(edit, title))
-        layout.addWidget(button)
-        self._browse_buttons.append(button)
-        edit.textChanged.connect(self.changed)
-        return container
-
-    def _browse(self, edit: QLineEdit, title: str) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, title, edit.text() or "", "PyTorch 模型 (*.pt *.pth);;所有文件 (*.*)"
-        )
-        if path:
-            edit.setText(path)
-
     # ------------------------------------------------------------------
     def values(self) -> dict:
         data: dict = {}
@@ -208,8 +162,6 @@ class ParamsPanel(QScrollArea):
                 data[name] = round(widget.value(), 3)
             elif isinstance(widget, QSpinBox):
                 data[name] = widget.value()
-            elif isinstance(widget, QLineEdit):
-                data[name] = widget.text().strip()
 
         clip_fields = {name: data.pop(name) for name in ClipParams.__dataclass_fields__}
         data["clip"] = clip_fields
@@ -218,10 +170,11 @@ class ParamsPanel(QScrollArea):
     def apply(self, data: dict) -> None:
         data = {key: value for key, value in dict(data or {}).items() if value is not None}
         clip = dict(data.pop("clip", {}) or {})
+        # 旧任务可能把模型路径写在参数里；模型现在由设置页统一管理，直接忽略。
+        data.pop("detect_model", None)
+        data.pop("action_model", None)
         # 没写进任务配置的字段回退到默认值，避免切换视频时残留上一个视频的参数。
         defaults = PipelineConfig().to_dict()
-        defaults["detect_model"] = str(default_detect_model())
-        defaults["action_model"] = str(default_action_model())
         defaults["annotate"] = False
         defaults["save_segments"] = True
         merged = {
@@ -240,15 +193,11 @@ class ParamsPanel(QScrollArea):
                     widget.setChecked(bool(value))
                 elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
                     widget.setValue(value)
-                elif isinstance(widget, QLineEdit):
-                    widget.setText(str(value))
             finally:
                 widget.blockSignals(False)
 
     def reset(self) -> None:
         defaults = PipelineConfig().to_dict()
-        defaults["detect_model"] = str(default_detect_model())
-        defaults["action_model"] = str(default_action_model())
         defaults["annotate"] = False
         defaults["save_segments"] = True
         self.apply(defaults)

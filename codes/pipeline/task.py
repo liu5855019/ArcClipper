@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .config import TASK_NAME, PipelineConfig
 
-TASK_VERSION = 2
+TASK_VERSION = 3
 
 STATUS_PENDING = "待处理"
 STATUS_RUNNING = "运行中"
@@ -26,11 +26,13 @@ def _now() -> str:
 
 
 def _config_payload(cfg_dict: dict) -> dict:
-    """task.json 里的 config 不重复存 roi：选区只保留顶层 "roi" 一份。"""
+    """task.json 里的 config 不重复存可派生 / 全局设置：选区和模型路径都不存。"""
     if not isinstance(cfg_dict, dict):
         return {}
     config = dict(cfg_dict)
-    config.pop("roi", None)
+    # roi 只保留顶层 "roi" 一份；模型路径由设置页全局管理，不再逐任务保存。
+    for key in ("roi", "detect_model", "action_model"):
+        config.pop(key, None)
     return config
 
 
@@ -180,6 +182,9 @@ def normalize_task(data: dict, *, as_history: bool = False) -> dict:
     legacy_roi = config.pop("roi", None)
     if not data.get("roi") and legacy_roi:
         data["roi"] = legacy_roi
+    # 模型路径改由设置页全局管理，旧任务里的副本不再保留。
+    config.pop("detect_model", None)
+    config.pop("action_model", None)
     data["config"] = config
     data.setdefault("roi", [])
     data["roi_frame"] = normalize_roi_frame(data.get("roi_frame"))

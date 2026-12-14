@@ -18,7 +18,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from codes.pipeline.paths import default_output_root
+from codes.pipeline.config import PipelineConfig
+from codes.pipeline.paths import (
+    default_action_model,
+    default_detect_model,
+    default_output_root,
+)
 from codes.pipeline.selfcheck import check_environment
 from codes.ui.common import _page_header
 from codes.ui.params_panel import ParamsPanel
@@ -101,6 +106,12 @@ class SettingsPageMixin:
         self.out_root_btn.setEnabled(False)
         self._update_out_root_hint()
         return page
+
+    def _apply_global_models(self, cfg: PipelineConfig) -> PipelineConfig:
+        """模型不可修改：统一使用随程序携带的默认模型。"""
+        cfg.detect_model = str(default_detect_model())
+        cfg.action_model = str(default_action_model())
+        return cfg
 
     def _on_params_edit_clicked(self) -> None:
         if self._params_editing:
@@ -197,14 +208,11 @@ class SettingsPageMixin:
     # 环境自检
     # ==================================================================
     def _refresh_env(self) -> None:
-        # 有视频时以「本视频参数」为准（用户可能只改了这一个视频的模型），
-        # 否则用设置页模板。
-        if self._video is not None and self._params_seeded_for == str(self._video):
-            values = self.task_params.values()
-        else:
-            values = self.params.values()
+        # 检测 / 动作模型固定使用随程序携带的默认模型。
         out = self._out_root() or None
-        self._env = check_environment(out, values.get("detect_model"), values.get("action_model"))
+        self._env = check_environment(
+            out, default_detect_model(), default_action_model()
+        )
         self._env_ok = not self._env["problems"]
 
         def mark(ok: bool, warn: bool = False) -> str:
@@ -266,11 +274,25 @@ class SettingsPageMixin:
             except (ValueError, TypeError):
                 stored_params = {}
             self.settings.setValue("params", stored_params)
+        if isinstance(stored_params, dict):
+            stored_params = dict(stored_params)
+            # 旧版本把模型路径混在参数模板里；模型固定用内置默认，直接清掉。
+            removed_models = False
+            for key in ("detect_model", "action_model"):
+                if key in stored_params:
+                    stored_params.pop(key, None)
+                    removed_models = True
+            if removed_models:
+                self.settings.setValue("params", stored_params)
         if isinstance(stored_params, dict) and stored_params:
             self.params.apply(stored_params)
         else:
             self.params.reset()
         self._params_committed = self.params.values()
+
+        # 模型不可修改：旧设置里的全局模型键不再保留。
+        self.settings.remove("detect_model")
+        self.settings.remove("action_model")
 
         # 任务列表由 _refresh_task_table() 扫描 output_root 得到，不再持久化路径。
         self.settings.remove("recent_tasks")
