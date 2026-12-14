@@ -1,8 +1,9 @@
 # codes/ui/task_list_page.py
-# 任务列表页：扫描任务目录、展示任务表格、进入详情、移除/清空列表与打开输出目录。
+# 任务列表页：扫描任务目录、展示任务表格、进入详情、删除任务与打开输出目录。
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -38,19 +39,20 @@ class TaskListPageMixin:
 
         layout.addWidget(_page_header(
             "任务列表",
-            "一个视频一条任务。双击任务进入详情，查看处理阶段、日志和产物。",
+            "一个视频一条任务。双击任务进入详情，查看处理阶段、日志和产物；"
+            "选中后点『删除任务』会删除整个任务文件夹。",
         ))
 
         toolbar = QHBoxLayout()
         self.refresh_btn = QPushButton("刷新")
         self.refresh_btn.clicked.connect(self._refresh_tasks)
-        self.remove_btn = QPushButton("从列表移除")
-        self.remove_btn.clicked.connect(self._remove_selected_tasks)
-        self.clear_btn = QPushButton("清空列表")
-        self.clear_btn.clicked.connect(self._clear_tasks)
+        self.delete_task_btn = QPushButton("删除任务")
+        self.delete_task_btn.setToolTip(
+            "删除选中任务的整个工作目录（task.json、日志和所有产物），不可恢复。"
+        )
+        self.delete_task_btn.clicked.connect(self._delete_selected_task)
         toolbar.addWidget(self.refresh_btn)
-        toolbar.addWidget(self.remove_btn)
-        toolbar.addWidget(self.clear_btn)
+        toolbar.addWidget(self.delete_task_btn)
         toolbar.addStretch(1)
         self.cancel_task_btn = QPushButton("取消当前任务")
         self.cancel_task_btn.clicked.connect(self._cancel_run)
@@ -63,7 +65,7 @@ class TaskListPageMixin:
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["视频", "时长", "状态", "更新时间", "输出"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
         self.table.setAcceptDrops(False)
@@ -171,30 +173,69 @@ class TaskListPageMixin:
         if task_path:
             self._open_task_detail(task_path)
 
-    def _remove_selected_tasks(self) -> None:
+    def _delete_selected_task(self) -> None:
+        """删除选中的一个任务：警告确认后直接删掉整个任务文件夹。"""
         if self.worker.is_running():
+            QMessageBox.information(
+                self, "任务正在运行", "还有任务在处理，完成或取消后才能删除。"
+            )
             return
-        rows = sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True)
-        for row in rows:
-            path = self._task_path_at_row(row)
-            if path:
-                self._task_by_path.pop(path, None)
-                if path == self._current_task_path:
-                    self._current_task_path = None
-                if path == self._detail_task_path:
-                    self._detail_task_path = None
-                    self.tasks_stack.setCurrentIndex(0)
-        self._fill_task_table()
+        if self._preview_thread is not None and self._preview_thread.isRunning():
+            QMessageBox.information(self, "正在生成预览", "等预览生成完再删除任务。")
+            return
+        if self._merge_thread is not None and self._merge_thread.isRunning():
+            QMessageBox.information(self, "正在合成", "等合成完成再删除任务。")
+            return
 
-    def _clear_tasks(self) -> None:
-        if self.worker.is_running():
+        path = self._selected_task_path()
+        if not path:
+            QMessageBox.information(self, "没有选中任务", "先在列表里选中一个任务。")
             return
-        self._task_by_path.clear()
-        self._current_task_path = None
-        self._detail_task_path = None
+        work = Path(path).parent
+        if not work.is_dir():
+            return
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("删除任务")
+        box.setText("确定删除这个任务文件夹吗？")
+        box.setInformativeText(
+            f"{work}\n\n"
+            "task.json、日志、阶段产物和成片都会一起永久删除，无法恢复。"
+        )
+        delete_button = box.addButton("删除", QMessageBox.ButtonRole.DestructiveRole)
+        cancel_button = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_button)
+        box.setEscapeButton(cancel_button)
+        box.exec()
+        if box.clickedButton() is not delete_button:
+            return
+
+        # 先释放可能占用任务目录里视频的播放器。
+        self._stop_segment_player()
+        try:
+            shutil.rmtree(work)
+        except OSError as exc:
+            QMessageBox.warning(self, "删除失败", f"{work}\n\n{exc}")
+            return
+
+        key = _task_key(path)
+        self._task_by_path.pop(key, None)
+        if self._current_task_path == key:
+            self._current_task_path = None
+            self._current_work = None
+        if self._detail_task_path == key:
+            self._detail_task_path = None
+        if self._edit_task_path and _task_key(self._edit_task_path) == key:
+            self._exit_edit_mode()
+            self._clear_video()
+            self._show_task_landing()
+
         self.tasks_stack.setCurrentIndex(0)
-        self._scanned_root = self._out_root()
         self._fill_task_table()
+        self._update_actions()
+        if not self._task_by_path:
+            self._set_footer_status("就绪")
 
     def _open_selected_work_dir(self) -> None:
         if self._detail_task_path is not None:

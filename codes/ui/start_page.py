@@ -617,8 +617,7 @@ class StartPageMixin:
         self.params.setEnabled(not running)
 
         self.refresh_btn.setEnabled(not running)
-        self.remove_btn.setEnabled(not running)
-        self.clear_btn.setEnabled(not running)
+        self.delete_task_btn.setEnabled(not running)
         self.cancel_task_btn.setEnabled(running)
         detail_task = (
             self._task_by_path.get(self._detail_task_path)

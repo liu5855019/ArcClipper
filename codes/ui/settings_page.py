@@ -18,10 +18,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from codes.pipeline import task as task_store
 from codes.pipeline.paths import default_output_root
 from codes.pipeline.selfcheck import check_environment
-from codes.ui.common import _page_header, _task_key
+from codes.ui.common import _page_header
 from codes.ui.params_panel import ParamsPanel
 
 # 输出根目录在 settings.json 里的键名。
@@ -79,7 +78,7 @@ class SettingsPageMixin:
         # 参数模板：默认只读，点「编辑」后才能改，改完点「保存」落盘。
         self._params_editing = False
         # 最近一次「保存」落盘的内容；编辑中关窗口也不会把未保存的改动写进去。
-        self._params_committed = ""
+        self._params_committed: dict = {}
         params_head = QHBoxLayout()
         params_title = QLabel("视频参数模板")
         params_title.setStyleSheet("font-size:14px; font-weight:bold;")
@@ -135,7 +134,7 @@ class SettingsPageMixin:
             )
             return
 
-        payload = json.dumps(self.params.values(), ensure_ascii=False)
+        payload = self.params.values()
         self.settings.setValue("params", payload)
         self.settings.setValue(OUTPUT_ROOT_KEY, str(root))
         saved = self.settings.sync()
@@ -184,10 +183,7 @@ class SettingsPageMixin:
     def _params_template(self) -> dict:
         """设置页模板的「已保存」值；编辑中还没点保存的改动不算数。"""
         if self._params_committed:
-            try:
-                return json.loads(self._params_committed)
-            except (ValueError, TypeError):
-                pass
+            return dict(self._params_committed)
         return self.params.values()
 
     def _reset_params_state_text(self) -> None:
@@ -262,28 +258,22 @@ class SettingsPageMixin:
         self._update_out_root_hint()
         self._last_dir = self.settings.value("last_dir", "", type=str)
 
-        raw = self.settings.value("params", "", type=str)
-        if raw:
+        stored_params = self.settings.value("params", {})
+        if isinstance(stored_params, str):
+            # 旧格式把参数模板存成了 JSON 字符串；读出来顺手迁移成对象。
             try:
-                self.params.apply(json.loads(raw))
+                stored_params = json.loads(stored_params)
             except (ValueError, TypeError):
-                self.params.reset()
+                stored_params = {}
+            self.settings.setValue("params", stored_params)
+        if isinstance(stored_params, dict) and stored_params:
+            self.params.apply(stored_params)
         else:
             self.params.reset()
-        self._params_committed = json.dumps(self.params.values(), ensure_ascii=False)
+        self._params_committed = self.params.values()
 
-        raw_tasks = self.settings.value("recent_tasks", "", type=str)
-        if raw_tasks:
-            try:
-                for item in json.loads(raw_tasks):
-                    path = Path(str(item))
-                    if not path.is_file():
-                        continue
-                    task = task_store.load_task(path.parent, as_history=True)
-                    if task is not None:
-                        self._task_by_path[_task_key(path)] = task
-            except (ValueError, TypeError):
-                pass
+        # 任务列表由 _refresh_task_table() 扫描 output_root 得到，不再持久化路径。
+        self.settings.remove("recent_tasks")
 
         try:
             page = int(self.settings.value("page", 0))
@@ -297,11 +287,7 @@ class SettingsPageMixin:
         self.settings.setValue("last_dir", self._last_dir)
         self.settings.setValue(
             "params",
-            self._params_committed or json.dumps(self.params.values(), ensure_ascii=False),
+            self._params_committed or self.params.values(),
         )
         self.settings.setValue("page", self.stack.currentIndex())
-        self.settings.setValue(
-            "recent_tasks",
-            json.dumps(list(self._task_by_path), ensure_ascii=False),
-        )
 
