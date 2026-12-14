@@ -44,3 +44,21 @@ def default_detect_model() -> Path:
 
 def default_action_model() -> Path:
     return default_model_dir() / "player_action.pt"
+
+
+def bundled_ffmpeg_dir() -> Path | None:
+    """返回随程序携带的 ffmpeg 目录（含 ffmpeg.exe / ffprobe.exe），没有则 None。
+
+    查找顺序：
+    1. exe 同级的 ffmpeg/bin（方便用户手动替换版本）
+    2. PyInstaller 打包进去的 ffmpeg/bin（源码运行时是项目根/ffmpeg/bin）
+    3. 源码仓库里的 packaging/ffmpeg/bin
+    """
+    for folder in (
+        project_root() / "ffmpeg" / "bin",
+        resource_root() / "ffmpeg" / "bin",
+        _source_root() / "packaging" / "ffmpeg" / "bin",
+    ):
+        if (folder / "ffmpeg.exe").is_file() and (folder / "ffprobe.exe").is_file():
+            return folder
+    return None

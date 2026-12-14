@@ -36,6 +36,21 @@ models_dir = os.path.join(ROOT, "models")
 if os.path.isdir(models_dir):
     datas.append((models_dir, "models"))
 
+# 把 ffmpeg shared 构建一起打进去：ffmpeg.exe / ffprobe.exe + 依赖 DLL。
+# 不含 ffplay.exe（用不到，能省 24MB）；LICENSE 必须随二进制分发。
+ffmpeg_bin = os.path.join(ROOT, "packaging", "ffmpeg", "bin")
+if os.path.isdir(ffmpeg_bin):
+    for name in sorted(os.listdir(ffmpeg_bin)):
+        lower = name.lower()
+        if lower == "ffplay.exe" or not lower.endswith((".exe", ".dll")):
+            continue
+        datas.append((os.path.join(ffmpeg_bin, name), os.path.join("ffmpeg", "bin")))
+    ffmpeg_license = os.path.join(ROOT, "packaging", "ffmpeg", "LICENSE.txt")
+    if os.path.isfile(ffmpeg_license):
+        datas.append((ffmpeg_license, "ffmpeg"))
+else:
+    print("WARNING: packaging/ffmpeg/bin 不存在，打包后仍需要用户自己安装 ffmpeg")
+
 a = Analysis(
     [os.path.join(ROOT, "main.py")],
     pathex=[ROOT, CODES],

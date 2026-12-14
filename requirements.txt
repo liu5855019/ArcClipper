@@ -33,7 +33,7 @@ PySide6==6.12.1
 # ultralytics 跟踪/匹配会用到，显式固定避免打包时自动 pip 安装
 lap==0.5.14
 
-# 打包 / 静态检查工具（运行程序本身不需要，setup.ps1 会一起安装）
+# 打包 / 静态检查工具（运行程序本身不需要）
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.10
 ruff==0.17.6

@@ -32,14 +32,14 @@
 
 ## 环境要求
 - 下载Release:
-  - 在电脑上先安装 [FFmpeg](https://ffmpeg.org/), 并加入 PATH
   - Windows 10 / 11（64 位，仅支持 Windows）
+  - **不再需要单独安装 FFmpeg**，安装包已内置
 
 - 下载源码执行:
   - Windows 10 及以上
-  - 在电脑上先安装 [FFmpeg](https://ffmpeg.org/), 并加入 PATH
   - Python 3.12 / 3.13（推荐 3.13.11, 是我验证过的版本, 其他版本没有尝试）
   - 注意 `setup.ps1` 只做 `python -m venv`，**不校验 Python 版本**，请先自行装对版本
+  - FFmpeg：优先使用 `packaging/ffmpeg/bin` 里的版本；没有的话会回退到 PATH 或常见安装目录
 
 ## 视频要求
 - 必须固定镜头拍摄

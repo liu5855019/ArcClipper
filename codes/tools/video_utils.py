@@ -19,9 +19,16 @@ ffprobe_path: str = "ffprobe"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
-# 查找 ffprobe 和 ffmpeg：优先从 PATH 找，找不到则扫描常见安装目录
+# 查找 ffprobe 和 ffmpeg：优先用随程序携带的版本，其次 PATH，最后扫描常见安装目录
 def _resolve_tools():
     import shutil
+
+    from codes.pipeline.paths import bundled_ffmpeg_dir
+
+    bundled = bundled_ffmpeg_dir()
+    if bundled is not None:
+        return str(bundled / "ffmpeg.exe"), str(bundled / "ffprobe.exe")
+
     probe = shutil.which("ffprobe")
     if probe:
         ffmpeg = shutil.which(ffmpeg_path)
@@ -43,8 +50,8 @@ def _resolve_tools():
         if Path(ff).exists() and Path(fp).exists():
             return ff, fp
     LOG.warning(
-        "未找到 ffmpeg/ffprobe，视频处理会失败。请安装 ffmpeg 并加入 PATH，"
-        "或放到以下目录之一: ~/ffmpeg-bin, C:/ffmpeg/bin, C:/Program Files/ffmpeg/bin"
+        "未找到 ffmpeg/ffprobe，视频处理会失败。源码运行请把 ffmpeg shared "
+        "放到 packaging/ffmpeg/bin，或安装 ffmpeg 并加入 PATH；Release 打包时会自动带上"
     )
     return ffmpeg_path, ffprobe_path
 

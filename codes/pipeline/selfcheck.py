@@ -9,13 +9,22 @@ import subprocess
 from importlib import metadata
 from pathlib import Path
 
-from .paths import default_action_model, default_detect_model, is_frozen
+from .paths import (
+    bundled_ffmpeg_dir,
+    default_action_model,
+    default_detect_model,
+    is_frozen,
+)
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def _resolve_ffmpeg() -> tuple[str | None, str | None]:
-    """与 codes/tools/video_utils.py 相同的查找顺序：PATH → 常见安装目录。"""
+    """与 codes/tools/video_utils.py 相同的查找顺序：随程序携带 → PATH → 常见安装目录。"""
+    bundled = bundled_ffmpeg_dir()
+    if bundled is not None:
+        return str(bundled / "ffmpeg.exe"), str(bundled / "ffprobe.exe")
+
     ffmpeg = shutil.which("ffmpeg")
     ffprobe = shutil.which("ffprobe")
     if ffmpeg and ffprobe:
@@ -75,7 +84,10 @@ def check_environment(
     warnings: list[str] = []
 
     if not ffmpeg:
-        problems.append("找不到 ffmpeg（抽帧和裁剪都需要它，请安装后加入 PATH）")
+        problems.append(
+            "找不到 ffmpeg（抽帧和裁剪都需要它）。源码运行请把 ffmpeg shared "
+            "放到 packaging/ffmpeg/bin，或安装 ffmpeg 并加入 PATH；Release 打包时会自动带上"
+        )
     if not ffprobe:
         problems.append("找不到 ffprobe（读取视频信息需要它）")
     if not action.is_file():
