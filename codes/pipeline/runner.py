@@ -163,14 +163,17 @@ def _run_frames(ctx: Context, hooks: Hooks, cancel) -> None:
     _check_cancel(cancel)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = ctx.work / f"frames_{ts}"
+    hooks.log(f"开始抽帧：每 {ctx.cfg.frame_interval} 帧取 1 帧")
     ctx.frames_dir = Path(
         video_to_frames(
             ctx.cfg.video_path,
             frame_interval=ctx.cfg.frame_interval,
             out_dir=out_dir,
+            progress=lambda current, total: hooks.progress("frames", current, total),
         )
     )
-    hooks.log(f"帧目录: {ctx.frames_dir}")
+    count = len(list(ctx.frames_dir.glob("*.jpg")))
+    hooks.log(f"抽帧完成：保存 {count} 帧到 {ctx.frames_dir}")
 
 
 def _run_predict(ctx: Context, hooks: Hooks, cancel) -> None:
