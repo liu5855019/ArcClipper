@@ -43,6 +43,7 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
         self._env: dict = {}
         self._stages: list[dict] = []
         self._stage_index: dict[str, int] = {}
+        self._progress_mark: tuple[float, int] | None = None
         self._last_result: dict | None = None
         self._error_message: str | None = None
         self._cancel_all = False

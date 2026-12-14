@@ -19,6 +19,7 @@ from codes.ui.common import (
     STAGE_SPECS,
     STATUS_COLORS,
     _default_stage_list,
+    _fmt_duration,
     _stage_artifacts,
     _stages_for_task,
     _task_key,
@@ -99,6 +100,7 @@ class TasksPageMixin(TaskListPageMixin, TaskDetailPageMixin, SegmentEditorPageMi
         self._cancel_all = False
         self._stages = []
         self._stage_index = {}
+        self._progress_mark = None
         self._set_busy(False)
         self._set_progress(0)
 
@@ -200,6 +202,7 @@ class TasksPageMixin(TaskListPageMixin, TaskDetailPageMixin, SegmentEditorPageMi
         if kind == "run_start":
             self._stages = event.get("stages") or []
             self._stage_index = {item["key"]: i for i, item in enumerate(self._stages)}
+            self._progress_mark = None
             if task is not None:
                 task["stages"] = [
                     {"key": item.get("key", ""), "label": item.get("label", ""),
@@ -271,6 +274,10 @@ class TasksPageMixin(TaskListPageMixin, TaskDetailPageMixin, SegmentEditorPageMi
         index = int(event.get("index", 0))
         total = int(event.get("total", 1)) or 1
 
+        # 阶段切换后，剩余时间要重新从新阶段的第一次进度事件开始估算。
+        if status in ("start", "skip", "done", "error"):
+            self._progress_mark = None
+
         if status == "start":
             self._set_progress(int(100 * index / total))
             self._set_busy(True)
@@ -312,8 +319,23 @@ class TasksPageMixin(TaskListPageMixin, TaskDetailPageMixin, SegmentEditorPageMi
         self._set_busy(False)
         self._set_progress(int(100 * (index + fraction) / stages))
         label = self._stages[index].get("label", key)
+
+        # 用第一次进度事件做锚点，计算当前阶段的平均速度，估算剩余时间。
+        # 这样不会把加载模型、启动 ffmpeg 的时间算进速度里。
+        eta_text = ""
+        mark = self._progress_mark
+        if mark is None or current < mark[1]:
+            self._progress_mark = (time.monotonic(), current)
+        else:
+            started, started_current = mark
+            elapsed = time.monotonic() - started
+            done = current - started_current
+            if elapsed >= 0.5 and done > 0 and current < total:
+                remaining = (total - current) / (done / elapsed)
+                eta_text = f" · 剩余约 {_fmt_duration(remaining)}"
+
         self._set_footer_status(
-            f"运行中 · ({index + 1}/{stages}) {label}  {current}/{total}",
+            f"运行中 · ({index + 1}/{stages}) {label}  {current}/{total}{eta_text}",
             STATUS_COLORS.get(task_store.STATUS_RUNNING),
         )
 
