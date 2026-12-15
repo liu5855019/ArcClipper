@@ -3,22 +3,22 @@
 
 # IntelliJ project files
 
-output
+output/
 settings.json
 
-runs
-cache
+runs/
+cache/
+test/
+
 __pycache__
 .ruff_cache
 .vscode
+.venv
 
-# src/resources/video/lzy/*
 
 *.mp4
 config_loader/__pycache__/config.cpython-313.pyc
 *_openvino_model
-test
-.venv
 .scratch
 
 # PyInstaller 产物
