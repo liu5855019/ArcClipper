@@ -59,14 +59,11 @@ def run(input_path, output_path=None, model_path=MODEL_PATH,
         if img is None:
             print(f"警告: 无法读取 {frame['image_path']}")
             for p in frame["people"]:
-                if p.get("is_player"):
-                    p["action"] = None
-                    p["action_conf"] = None
+                p["action"] = None
+                p["action_conf"] = None
         else:
             h, w = img.shape[:2]
             for p in frame["people"]:
-                if not p.get("is_player"):
-                    continue
                 x1, y1, x2, y2 = p["bbox"]
                 bw, bh = x2 - x1, y2 - y1
                 px, py = bw * PAD_RATIO, bh * PAD_RATIO
@@ -87,19 +84,13 @@ def run(input_path, output_path=None, model_path=MODEL_PATH,
 
     flush_pending()
 
-    for frame in data:
-        for p in frame["people"]:
-            if not p.get("is_player"):
-                p["action"] = None
-                p["action_conf"] = None
-
     print(f"共推理 {total} 个运动员实例")
 
     # 统计
     by_tid = defaultdict(lambda: defaultdict(int))
     for frame in data:
         for p in frame["people"]:
-            if p.get("is_player") and p.get("action"):
+            if p.get("action"):
                 by_tid[p["track_id"]][p["action"]] += 1
     for tid, cnt in by_tid.items():
         parts = " ".join(f"{ACTION_ZH.get(k,k)}={v}" for k, v in sorted(cnt.items()))

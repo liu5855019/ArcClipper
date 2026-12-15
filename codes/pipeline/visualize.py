@@ -135,7 +135,7 @@ def render_stage_preview(work: str | Path, stem: str, key: str,
     work = Path(work)
     out = work / f"{stem}_preview_{key}"
     predict = _load(work / f"{stem}_1_person_predict.json")
-    players = _load(work / f"{stem}_2_classify_players.json") if key != "predict" else []
+    players = _load(work / f"{stem}_2_roi_players.json") if key != "predict" else []
     actions = _load(work / f"{stem}_3_classify_action.json") if key == "action" else []
     votes = _load(work / f"{stem}_4_3_class_frame_vote.json") if key == "action" else []
 
@@ -145,7 +145,7 @@ def render_stage_preview(work: str | Path, stem: str, key: str,
 
     sources = [work / f"{stem}_1_person_predict.json"]
     if key != "predict":
-        sources.append(work / f"{stem}_2_classify_players.json")
+        sources.append(work / f"{stem}_2_roi_players.json")
     if key == "action":
         sources += [work / f"{stem}_3_classify_action.json", work / f"{stem}_4_3_class_frame_vote.json"]
 
@@ -204,8 +204,6 @@ def render_stage_preview(work: str | Path, stem: str, key: str,
         else:
             _draw_roi(img, roi)
             for person in record.get("people") or []:
-                if person.get("is_player") is False:
-                    continue
                 point = _box(img, person.get("bbox"), KEPT_COLOR, 3)
                 if point is not None:
                     _label(img, point[0], point[1] - 2, _action_text(person), KEPT_COLOR, 0.5)
@@ -448,7 +446,7 @@ def _render_frame(frame, frame_index: int, src_w: int, src_h: int,
 
     kept: list = []
     for source in (vote, action):
-        kept = [p for p in ((source or {}).get("people") or []) if p.get("is_player")]
+        kept = list((source or {}).get("people") or [])
         if kept:
             break
     for person in kept:

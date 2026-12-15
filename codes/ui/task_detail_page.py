@@ -111,7 +111,7 @@ class TaskDetailPageMixin:
         splitter.addWidget(self.log_box)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([360, 200])
+        splitter.setSizes([350, 210])
         layout.addWidget(splitter, 1)
 
         result_row = QHBoxLayout()

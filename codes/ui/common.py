@@ -144,7 +144,7 @@ def _stage_artifacts(work: Path, stem: str, key, cfg: dict) -> list[Path]:
         return sorted(path for path in work.glob("frames_*") if path.exists())
     mapping = {
         "predict": [work / f"{stem}_1_person_predict.json"],
-        "players": [work / f"{stem}_2_classify_players.json"],
+        "players": [work / f"{stem}_2_roi_players.json"],
         "action": [work / f"{stem}_3_classify_action.json"],
         "frame": [work / f"{stem}_4_classify_frame.json"],
         "smooth": [work / f"{stem}_4_2_class_frame_smooth.json"],

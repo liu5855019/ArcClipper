@@ -44,7 +44,7 @@ class Context:
 
     @property
     def players_json(self) -> Path:
-        return self.work / f"{self.stem}_2_classify_players.json"
+        return self.work / f"{self.stem}_2_roi_players.json"
 
     @property
     def action_json(self) -> Path:
@@ -307,17 +307,12 @@ def _run_players(ctx: Context, hooks: Hooks, cancel) -> None:
             cy = (float(bbox[1]) + float(bbox[3])) / 2.0 / height
             if not _point_in_polygon(cx, cy, polygon):
                 continue
-            person["is_player"] = True
-            person["is_primary"] = False
             players.append(person)
         # 固定镜头下按画面从左到右编号，给下游动作统计一个稳定的 track_id。
         players.sort(key=lambda p: float(p["bbox"][0]) + float(p["bbox"][2]))
         for index, person in enumerate(players):
             person["track_id"] = index
-            person["rank"] = index + 1
-            person["is_primary"] = index == 0
         frame["people"] = players
-        frame["num_players"] = len(players)
         kept += len(players)
 
     tmp = ctx.players_json.with_name(ctx.players_json.name + ".tmp")
