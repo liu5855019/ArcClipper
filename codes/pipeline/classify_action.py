@@ -6,10 +6,10 @@ import json
 import re
 import sys
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
-from tqdm import tqdm
 from ultralytics import YOLO
 
 
@@ -23,7 +23,8 @@ PAD_RATIO = 0.2
 ACTION_ZH = {"fire_ball": "发球", "pick_ball": "捡球", "play_ball": "打球",
              "pre_play_ball": "准备打球", "standup": "站立"}
 
-def run(input_path, output_path=None, model_path=MODEL_PATH):
+def run(input_path, output_path=None, model_path=MODEL_PATH,
+        progress: Callable[[int, int], None] | None = None):
     if output_path is None:
         output_path = str(Path(input_path).parent / f"{Path(input_path).parent.name}_3_classify_action.json")
     if Path(output_path).exists():
@@ -51,7 +52,9 @@ def run(input_path, output_path=None, model_path=MODEL_PATH):
         total += len(pending)
         pending.clear()
 
-    for frame in tqdm(data, desc="裁剪+推理", mininterval=1.0):
+    frame_total = len(data)
+    processed = 0
+    for frame in data:
         img = cv2.imread(frame["image_path"])
         if img is None:
             print(f"警告: 无法读取 {frame['image_path']}")
@@ -59,25 +62,28 @@ def run(input_path, output_path=None, model_path=MODEL_PATH):
                 if p.get("is_player"):
                     p["action"] = None
                     p["action_conf"] = None
-            continue
-        h, w = img.shape[:2]
-        for p in frame["people"]:
-            if not p.get("is_player"):
-                continue
-            x1, y1, x2, y2 = p["bbox"]
-            bw, bh = x2 - x1, y2 - y1
-            px, py = bw * PAD_RATIO, bh * PAD_RATIO
-            nx1 = max(int(x1 - px), 0); ny1 = max(int(y1 - py), 0)
-            nx2 = min(int(x2 + px), w - 1); ny2 = min(int(y2 + py), h - 1)
-            crop = img[ny1:ny2 + 1, nx1:nx2 + 1]
-            if crop.size == 0:
-                p["action"] = None
-                p["action_conf"] = None
-                continue
-            pending.append((p, crop))
-        del img
-        if len(pending) >= 8:
-            flush_pending()
+        else:
+            h, w = img.shape[:2]
+            for p in frame["people"]:
+                if not p.get("is_player"):
+                    continue
+                x1, y1, x2, y2 = p["bbox"]
+                bw, bh = x2 - x1, y2 - y1
+                px, py = bw * PAD_RATIO, bh * PAD_RATIO
+                nx1 = max(int(x1 - px), 0); ny1 = max(int(y1 - py), 0)
+                nx2 = min(int(x2 + px), w - 1); ny2 = min(int(y2 + py), h - 1)
+                crop = img[ny1:ny2 + 1, nx1:nx2 + 1]
+                if crop.size == 0:
+                    p["action"] = None
+                    p["action_conf"] = None
+                    continue
+                pending.append((p, crop))
+            del img
+            if len(pending) >= 8:
+                flush_pending()
+        processed += 1
+        if progress is not None:
+            progress(processed, frame_total)
 
     flush_pending()
 
@@ -101,7 +107,6 @@ def run(input_path, output_path=None, model_path=MODEL_PATH):
 
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
-    print(f"已保存到 {output_path}")
     return output_path
 
 if __name__ == "__main__":

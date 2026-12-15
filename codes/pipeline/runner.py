@@ -330,8 +330,15 @@ def _run_players(ctx: Context, hooks: Hooks, cancel) -> None:
 def _run_action(ctx: Context, hooks: Hooks, cancel) -> None:
     from .classify_action import run as action_run
 
-    hooks.log("动作分类中（逐球员实例推理，耗时取决于人数）…")
-    action_run(str(ctx.players_json), str(ctx.action_json), model_path=ctx.cfg.action_model)
+    _check_cancel(cancel)
+    hooks.log("开始动作分类（逐球员实例推理，耗时取决于人数）…")
+    action_run(
+        str(ctx.players_json),
+        str(ctx.action_json),
+        model_path=ctx.cfg.action_model,
+        progress=lambda current, total: hooks.progress("action", current, total),
+    )
+    hooks.log(f"动作分类完成：{ctx.action_json}")
 
 
 def _run_frame(ctx: Context, hooks: Hooks, cancel) -> None:
