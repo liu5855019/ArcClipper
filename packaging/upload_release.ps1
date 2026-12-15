@@ -1,26 +1,20 @@
 ﻿# ==========================================
 # upload_release.ps1
 # ArcClipper Release Upload Script
-# Token 只从 .env 读取（GITHUB_TOKEN=...），不读取系统环境变量。
+# Token / Tag / FilePath 只从 .env 读取，不读取系统环境变量。
 # .env 默认放在本脚本目录（packaging/.env），也兼容项目根目录；已被 .gitignore 忽略。
-# Edit $Tag and $FilePath below before running.
 # .\gh.exe release upload v1.1.0 "C:\WorkSpace\github\ArcClipper1\packaging\dist\ArcClipper_win_c_v1.1.0.zip" --clobber -R liu5855019/ArcClipper --verbose
 # ==========================================
 
 
-# --- 1. CONFIGURATION (Edit these) ---
-$Tag      = "v1.1.0"  
-$FilePath = "C:\WorkSpace\github\ArcClipper1\packaging\dist\ArcClipper_win_ps_v1.1.0.zip" 
-
-
-# --- 2. FIXED SETTINGS ---
-$Repo     = "liu5855019/ArcClipper"
+# --- 1. FIXED SETTINGS ---
+$Repo = "liu5855019/ArcClipper"
 
 # ==========================================
 # LOGIC START
 # ==========================================
 
-# 0. Read token from .env（只读 .env，不读系统环境变量）
+# 0. Read values from .env（只读 .env，不读系统环境变量）
 function Get-DotEnvValue {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -52,30 +46,42 @@ function Get-DotEnvValue {
     return $null
 }
 
-# 1. Handle Token
-$Token = $null
-foreach ($envFile in @(
-        (Join-Path $PSScriptRoot '.env'),
-        (Join-Path (Split-Path -Parent $PSScriptRoot) '.env'))) {
-    $Token = Get-DotEnvValue -Path $envFile -Name 'GITHUB_TOKEN'
-    if (-not [string]::IsNullOrWhiteSpace($Token)) { break }
-}
-if ([string]::IsNullOrWhiteSpace($Token)) {
-    Write-Error "未在 .env 中找到 GITHUB_TOKEN。请在项目根目录或 packaging 目录创建 .env，内容示例：GITHUB_TOKEN=github_pat_xxx"
+function Get-RequiredDotEnvValue {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Paths,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    foreach ($envFile in $Paths) {
+        $value = Get-DotEnvValue -Path $envFile -Name $Name
+        if (-not [string]::IsNullOrWhiteSpace($value)) { return $value }
+    }
+
+    Write-Error "未在 .env 中找到 $Name。请在 packaging/.env（或项目根目录 .env）中配置，例如：$Name=..."
     exit 1
 }
 
+$EnvPaths = @(
+    (Join-Path $PSScriptRoot '.env'),
+    (Join-Path (Split-Path -Parent $PSScriptRoot) '.env')
+)
+
+# 1. Load config from .env
+$Token    = Get-RequiredDotEnvValue -Paths $EnvPaths -Name 'GITHUB_TOKEN'
+$Tag      = Get-RequiredDotEnvValue -Paths $EnvPaths -Name 'RELEASE_TAG'
+$FilePath = Get-RequiredDotEnvValue -Paths $EnvPaths -Name 'RELEASE_FILE'
+
 # 2. Prepare Headers
-$Headers = @{ 
+$Headers = @{
     Authorization = "Bearer $Token"
     Accept        = "application/vnd.github+json"
 }
 
 # 3. Check File
 $FileName = [System.IO.Path]::GetFileName($FilePath)
-if (-not (Test-Path $FilePath)) { 
+if (-not (Test-Path $FilePath)) {
     Write-Error "File not found: $FilePath"
-    exit 1 
+    exit 1
 }
 
 Write-Host "Processing Release: $Tag ..." -ForegroundColor Cyan
@@ -95,7 +101,7 @@ Write-Host "Checking for old assets..." -ForegroundColor Yellow
 try {
     $assets = Invoke-RestMethod -Headers $Headers -Uri "https://api.github.com/repos/$Repo/releases/$ReleaseId/assets"
     $oldAsset = $assets | Where-Object { $_.name -eq $FileName }
-    
+
     if ($oldAsset) {
         Write-Host "Deleting old asset: $($oldAsset.name)"
         Invoke-RestMethod -Method Delete -Headers $Headers -Uri "https://api.github.com/repos/$Repo/releases/assets/$($oldAsset.id)"

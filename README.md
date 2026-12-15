@@ -53,5 +53,3 @@
 ![](assets/page_start.png)
 ![](assets/page_debug.png)
 
-
-.\gh.exe release upload v1.1.0 "C:\WorkSpace\github\ArcClipper1\packaging\dist\ArcClipper_win_c_v1.1.0.zip" --clobber -R liu5855019/ArcClipper --verbose
