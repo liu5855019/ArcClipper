@@ -40,7 +40,7 @@ class Context:
     # ---- 产物路径（与各模块默认命名一致）----
     @property
     def predict_json(self) -> Path:
-        return self.work / f"{self.stem}.json"
+        return self.work / f"{self.stem}_1_person_predict.json"
 
     @property
     def players_json(self) -> Path:
@@ -228,15 +228,12 @@ def _run_predict(ctx: Context, hooks: Hooks, cancel) -> None:
                 people.append({
                     "bbox": box.xyxy.tolist()[0],
                     "bbox_conf": conf,
-                    "class_id": cls_id,
-                    "class_name": str(names.get(cls_id, "person")),
                 })
         people.sort(key=lambda p: p["bbox_conf"], reverse=True)
         marked += len(people)
         all_frames.append({
             "frame_index": frame_no,
             "image_path": str(result.path),
-            "num_people": len(people),
             "people": people,
         })
         if total:

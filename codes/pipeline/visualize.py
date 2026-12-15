@@ -13,8 +13,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .errors import Cancelled
 from ..tools.video_utils import h264_quality_args, resolve_h264_encoder
+from .errors import Cancelled
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -134,7 +134,7 @@ def render_stage_preview(work: str | Path, stem: str, key: str,
 
     work = Path(work)
     out = work / f"{stem}_preview_{key}"
-    predict = _load(work / f"{stem}.json")
+    predict = _load(work / f"{stem}_1_person_predict.json")
     players = _load(work / f"{stem}_2_classify_players.json") if key != "predict" else []
     actions = _load(work / f"{stem}_3_classify_action.json") if key == "action" else []
     votes = _load(work / f"{stem}_4_3_class_frame_vote.json") if key == "action" else []
@@ -143,7 +143,7 @@ def render_stage_preview(work: str | Path, stem: str, key: str,
     if not main:
         raise RuntimeError("还没有可用的阶段结果，先完成任务")
 
-    sources = [work / f"{stem}.json"]
+    sources = [work / f"{stem}_1_person_predict.json"]
     if key != "predict":
         sources.append(work / f"{stem}_2_classify_players.json")
     if key == "action":
@@ -288,7 +288,7 @@ def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, 
     work = Path(work)
     action = _load(work / f"{stem}_3_classify_action.json")
     vote = _load(work / f"{stem}_4_3_class_frame_vote.json")
-    predict = _load(work / f"{stem}.json")
+    predict = _load(work / f"{stem}_1_person_predict.json")
     if not vote:
         raise RuntimeError("还没有帧状态结果（滑动投票），无法生成标注视频")
 
