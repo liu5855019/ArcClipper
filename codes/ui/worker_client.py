@@ -29,8 +29,10 @@ class PipelineProcess(QObject):
         self._bootstrap_path: Path | None = None
         self._bootstrap_handle = None
 
+        # 进度事件在 worker 侧已按时间/百分比节流，这里不必高频轮询：
+        # 400ms 一次既能及时刷新进度条和日志，又能明显降低读文件的开销。
         self._timer = QTimer(self)
-        self._timer.setInterval(150)
+        self._timer.setInterval(400)
         self._timer.timeout.connect(self._poll)
 
     # ------------------------------------------------------------------

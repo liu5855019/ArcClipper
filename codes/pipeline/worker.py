@@ -120,11 +120,20 @@ class _Redirect:
         return self._emitter._log.fileno()
 
 
+# 进度节流：逐帧上报会写出大量事件行，界面也来不及显示。
+# 同一阶段最多每 _PROGRESS_MIN_INTERVAL 秒发一条；完成度一次推进超过
+# _PROGRESS_MIN_PERCENT 个百分点时也补发一条，避免慢速阶段长时间没动静。
+_PROGRESS_MIN_INTERVAL = 0.3
+_PROGRESS_MIN_PERCENT = 5
+
+
 class _WorkerHooks:
     def __init__(self, emitter: _Emitter) -> None:
         self._e = emitter
+        self._progress_state: dict[str, tuple[float, int]] = {}
 
     def run_start(self, stages: list[dict]) -> None:
+        self._progress_state.clear()
         self._e.emit({"type": "run_start", "stages": stages})
 
     def stage(self, key, label, status, index, total, elapsed=None, message="") -> None:
@@ -134,6 +143,22 @@ class _WorkerHooks:
         })
 
     def progress(self, key, current, total) -> None:
+        total = int(total or 0)
+        current = int(current or 0)
+        if total <= 0:
+            return
+        finished = current >= total
+        percent = 100 if finished else min(99, current * 100 // total)
+        now = time.monotonic()
+
+        last = self._progress_state.get(key)
+        if last is not None and not finished:
+            last_time, last_percent = last
+            if (now - last_time < _PROGRESS_MIN_INTERVAL
+                    and percent - last_percent < _PROGRESS_MIN_PERCENT):
+                return
+
+        self._progress_state[key] = (now, percent)
         self._e.emit({"type": "progress", "key": key, "current": current, "total": total})
 
     def log(self, text, level="info") -> None:
