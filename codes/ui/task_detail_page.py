@@ -154,6 +154,7 @@ class TaskDetailPageMixin:
         )
         self.detail_roi_export_btn.clicked.connect(lambda: self._start_export("roi"))
         self.detail_roi_export_btn.setEnabled(False)
+        self.detail_roi_export_btn.setHidden(True)
         result_row.addWidget(self.detail_roi_export_btn)
         self.detail_action_export_btn = QPushButton("按动作导出")
         self.detail_action_export_btn.setToolTip(
@@ -162,6 +163,7 @@ class TaskDetailPageMixin:
         )
         self.detail_action_export_btn.clicked.connect(lambda: self._start_export("action"))
         self.detail_action_export_btn.setEnabled(False)
+        self.detail_action_export_btn.setHidden(True)
         result_row.addWidget(self.detail_action_export_btn)
         layout.addLayout(result_row)
         return page
