@@ -53,7 +53,9 @@ class PipelineProcess(QObject):
         if not is_frozen():
             # 源码模式下 cwd 是工作目录，需要显式把项目根加进 sys.path
             root = str(project_root())
-            env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
+            inherited = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = root + os.pathsep + inherited if inherited else root
+        self._write_bootstrap_header(cmd, env, cwd)
         self._proc = subprocess.Popen(
             cmd,
             cwd=str(cwd),
@@ -92,7 +94,34 @@ class PipelineProcess(QObject):
     def _command(self, job_path: Path) -> list[str]:
         if is_frozen():
             return [sys.executable, "--worker", str(job_path)]
+        # 源码模式直接跑 main.py：脚本所在目录会自动成为 sys.path[0]，
+        # 不依赖 `-m` / PYTHONPATH 解析，换哪个解释器启动都找得到 codes 包。
+        entry = project_root() / "main.py"
+        if entry.is_file():
+            return [sys.executable, str(entry), "--worker", str(job_path)]
         return [sys.executable, "-m", "codes.pipeline.worker", str(job_path)]
+
+    def _write_bootstrap_header(self, cmd: list[str], env: dict, cwd: Path) -> None:
+        """把启动参数写进 bootstrap.log 开头。
+
+        这份文件只在子进程失败时被读出来展示，正常情况下没人看；
+        一旦子进程没起来，这几行足够判断用的哪个解释器、cwd 和 PYTHONPATH 是什么。
+        """
+        handle = self._bootstrap_handle
+        if handle is None:
+            return
+        lines = [
+            f"cmd: {subprocess.list2cmdline(cmd)}",
+            f"exe: {sys.executable}",
+            f"frozen: {is_frozen()}",
+            f"cwd: {cwd}",
+            f"PYTHONPATH: {env.get('PYTHONPATH', '')}",
+        ]
+        try:
+            handle.write(("\n".join(lines) + "\n---\n").encode("utf-8"))
+            handle.flush()
+        except OSError:
+            pass
 
     def _poll(self) -> None:
         self._read_events()
