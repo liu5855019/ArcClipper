@@ -34,8 +34,8 @@ class PlayersEditorDialog(QDialog):
     def __init__(self, export_dir: str | Path, parent=None) -> None:
         super().__init__(parent)
         self._export_dir = Path(export_dir)
-        self.setWindowTitle(f"编辑 players - {self._export_dir.parent.name}")
-        self.resize(1040, 760)
+        self.setWindowTitle(f"编辑数据集 - {self._export_dir.parent.name}")
+        self.resize(900, 900)
 
         labels = load_labels(self._export_dir)
         self._labels = [
@@ -84,7 +84,8 @@ class PlayersEditorDialog(QDialog):
 
         # 照片是竖图，按钮竖着排在右侧，分类和可信度显示在按钮上方。
         action_col = QVBoxLayout()
-        action_col.setSpacing(6)
+        action_col.setSpacing(10)
+        action_col.addStretch(1)
         self.class_label = QLabel("")
         self.class_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.class_label.setStyleSheet("font-weight:bold; font-size:15px;")
@@ -97,12 +98,12 @@ class PlayersEditorDialog(QDialog):
         for index, action in enumerate(ACTIONS, start=1):
             button = QPushButton(f"{index} {ACTION_ZH.get(action, action)}")
             button.setToolTip(f"{action}（快捷键 {index}）")
-            button.setMinimumSize(150, 38)
+            button.setMinimumSize(150, 50)
             button.clicked.connect(lambda _=False, a=action: self._apply_action(a))
             self._action_buttons[action] = button
             action_col.addWidget(button)
         self.delete_btn = QPushButton("删除 (Del)")
-        self.delete_btn.setMinimumSize(150, 38)
+        self.delete_btn.setMinimumSize(150, 50)
         self.delete_btn.setStyleSheet("color:#cf222e;")
         self.delete_btn.clicked.connect(self._delete_current)
         action_col.addWidget(self.delete_btn)

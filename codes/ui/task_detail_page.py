@@ -149,7 +149,7 @@ class TaskDetailPageMixin:
         self.detail_annotated_btn.clicked.connect(self._open_annotated)
         self.detail_annotated_btn.setEnabled(False)
         result_row.addWidget(self.detail_annotated_btn)
-        self.detail_players_export_btn = QPushButton("导出players")
+        self.detail_players_export_btn = QPushButton("导出数据集")
         self.detail_players_export_btn.setToolTip(
             "读取动作分类结果，把每帧每名运动员裁剪后直接导出到 exports，\n"
             "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
@@ -157,7 +157,7 @@ class TaskDetailPageMixin:
         self.detail_players_export_btn.clicked.connect(self._export_players)
         self.detail_players_export_btn.setEnabled(False)
         result_row.addWidget(self.detail_players_export_btn)
-        self.detail_players_edit_btn = QPushButton("编辑players")
+        self.detail_players_edit_btn = QPushButton("编辑数据集")
         self.detail_players_edit_btn.setToolTip("逐张检查裁剪图，修改动作分类或删除图片。")
         self.detail_players_edit_btn.clicked.connect(self._edit_players)
         self.detail_players_edit_btn.hide()
@@ -687,7 +687,7 @@ class TaskDetailPageMixin:
             QMessageBox.information(self, "任务正在运行", "等任务完成后再导出。")
             return
         if self._export_thread is not None:
-            QMessageBox.information(self, "正在导出", "正在导出 players，请稍候。")
+            QMessageBox.information(self, "正在导出", "正在导出数据集，请稍候。")
             return
         task = self._task_by_path.get(self._detail_task_path)
         if task is None:
@@ -696,18 +696,18 @@ class TaskDetailPageMixin:
         stem = _task_stem(task)
         if (work / "exports").exists():
             QMessageBox.information(
-                self, "导出players",
+                self, "导出数据集",
                 "exports 文件夹已存在，只能导出一次。\n如需重新导出，请先删除 exports 文件夹。",
             )
             return
         frames = _stage_artifacts(work, stem, "frames", task.get("config") or {})
         if not frames:
-            QMessageBox.information(self, "导出players", "还没有抽帧结果，先完成「抽帧」阶段。")
+            QMessageBox.information(self, "导出数据集", "还没有抽帧结果，先完成「抽帧」阶段。")
             return
         action_source = work / f"{stem}_3_classify_action.json"
         if not action_source.is_file():
             QMessageBox.information(
-                self, "导出players", "还没有动作分类结果，先完成「动作分类」阶段。"
+                self, "导出数据集", "还没有动作分类结果，先完成「动作分类」阶段。"
             )
             return
 
@@ -715,7 +715,7 @@ class TaskDetailPageMixin:
         self._export_thread = thread
         self._refresh_export_buttons()
         self._set_footer_status(
-            "正在导出 players…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
+            "正在导出数据集…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
         )
         queued = Qt.ConnectionType.QueuedConnection
         thread.progress.connect(self._export_progress, queued)
@@ -728,7 +728,7 @@ class TaskDetailPageMixin:
         if self.worker.is_running():
             return
         self._set_footer_status(
-            f"正在导出 players… {current}/{total}",
+            f"正在导出数据集… {current}/{total}",
             STATUS_COLORS.get(task_store.STATUS_RUNNING),
         )
 
@@ -756,7 +756,7 @@ class TaskDetailPageMixin:
             text += "\n\n跳过：" + "，".join(skipped)
 
         box = QMessageBox(self)
-        box.setWindowTitle("导出players完成")
+        box.setWindowTitle("导出数据集完成")
         box.setIcon(QMessageBox.Icon.Information)
         box.setText(text)
         open_btn = box.addButton("打开文件夹", QMessageBox.ButtonRole.AcceptRole)
@@ -785,7 +785,7 @@ class TaskDetailPageMixin:
         work = Path(self._detail_task_path).parent
         export_dir = players_export_dir(work)
         if export_dir is None:
-            QMessageBox.information(self, "还没有导出结果", "先点「导出players」。")
+            QMessageBox.information(self, "还没有导出结果", "先点「导出数据集」。")
             return
         dialog = PlayersEditorDialog(export_dir, self)
         if dialog.is_empty():
