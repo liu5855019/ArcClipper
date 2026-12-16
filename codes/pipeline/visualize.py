@@ -24,10 +24,12 @@ ACTION_EN = {
     "pre_play_ball": "PRE",
     "pick_ball": "PICK",
     "standup": "STAND",
+    "other": "OTHER",
     "background": "BACKGROUND",
 }
 
 # 顶部状态条沿用旧版标注视频的 30 秒色带：颜色 / 名称 / 窗口长度。
+# 人物框也用这套颜色，保持“框的颜色 = 该人的动作 = 色带颜色”一致。
 BAR_SECONDS = 30
 STATE_COLORS = {
     "fire_ball": (0, 0, 255),
@@ -35,6 +37,8 @@ STATE_COLORS = {
     "pre_play_ball": (255, 200, 0),
     "pick_ball": (0, 200, 255),
     "standup": (180, 180, 180),
+    # 身份类（非动作）：裁判 / 球童 / 观众等，下游忽略；色带不会用到，只给框和标签用。
+    "other": (128, 0, 128),
     "background": (0, 255, 255),
 }
 STATE_NAMES = {
@@ -67,6 +71,13 @@ def _frame_no(record: dict) -> int:
         return 0
 
 
+def _text_on(color: tuple[int, int, int]) -> tuple[int, int, int]:
+    """浅色底配黑字、深色底配白字，保证动作标签可读。"""
+    b, g, r = color
+    luminance = 0.114 * b + 0.587 * g + 0.299 * r
+    return (0, 0, 0) if luminance > 140 else TEXT_COLOR
+
+
 def _label(img, x: int, y: int, text: str, color: tuple[int, int, int],
            scale: float = 0.5) -> None:
     """在 (x, y) 处画带背景的小标签，y 是文字基线。"""
@@ -75,7 +86,7 @@ def _label(img, x: int, y: int, text: str, color: tuple[int, int, int],
     x = max(0, x)
     y = max(th + 6, y)
     cv2.rectangle(img, (x, y - th - 4), (x + tw + 4, y + base), color, -1)
-    cv2.putText(img, text, (x + 2, y - 2), font, scale, TEXT_COLOR, 1, cv2.LINE_AA)
+    cv2.putText(img, text, (x + 2, y - 2), font, scale, _text_on(color), 1, cv2.LINE_AA)
 
 
 def _box(img, bbox, color, thickness: int = 2) -> tuple[int, int] | None:
@@ -104,6 +115,11 @@ def _action_text(person: dict) -> str:
     if isinstance(conf, (int, float)):
         text += f" {conf:.2f}"
     return text
+
+
+def _action_color(action) -> tuple[int, int, int]:
+    """动作对应的框颜色：和顶部状态条共用一套色；没有动作信息时按 other 处理。"""
+    return STATE_COLORS.get(str(action or ""), STATE_COLORS["other"])
 
 
 def _state_text(record: dict | None) -> str:
@@ -204,14 +220,15 @@ def render_stage_preview(work: str | Path, stem: str, key: str,
         else:
             _draw_roi(img, roi)
             for person in record.get("people") or []:
-                point = _box(img, person.get("bbox"), KEPT_COLOR, 3)
+                color = _action_color(person.get("action"))
+                point = _box(img, person.get("bbox"), color, 3)
                 if point is not None:
-                    _label(img, point[0], point[1] - 2, _action_text(person), KEPT_COLOR, 0.5)
+                    _label(img, point[0], point[1] - 2, _action_text(person), color, 0.5)
             vote = vote_by_frame.get(frame_no)
             _draw_header(img, f"{_state_text(vote)}  frame {frame_no}", (40, 40, 40))
 
         target = out / f"{key}_{frame_no:06d}.jpg"
-        cv2.imwrite(str(target), img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        cv2.imwrite(str(target), img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
         saved += 1
 
     if saved == 0:
@@ -450,9 +467,10 @@ def _render_frame(frame, frame_index: int, src_w: int, src_h: int,
         if kept:
             break
     for person in kept:
-        point = _box(img, _scaled_bbox(person.get("bbox"), sx, sy), KEPT_COLOR, 2)
+        color = _action_color(person.get("action"))
+        point = _box(img, _scaled_bbox(person.get("bbox"), sx, sy), color, 2)
         if point is not None:
-            _label(img, point[0], point[1] - 2, _action_text(person), KEPT_COLOR, 0.5)
+            _label(img, point[0], point[1] - 2, _action_text(person), color, 0.5)
 
     # 顶部状态条：30 秒窗口色带 + 当前进度竖线 + 状态文字（沿用旧版标注视频逻辑）。
     if bar_grid is not None and bar_h > 0:
