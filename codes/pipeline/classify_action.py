@@ -1,5 +1,5 @@
 # codes/pipeline/classify_action.py
-# 裁剪运动员(bbox+20%)喂给 player_action 分类模型，把模型预测类别存为 action
+# 裁剪运动员(bbox 左右+20%、上下+10%)喂给 player_action 分类模型，把模型预测类别存为 action
 # 用法: python -m codes.pipeline.classify_action [input_players_json [output_json [model_path]]]
 #   缺省 input=test/val/fireball_players.json, output=input(就地加 action 字段), model=models/player_action.pt
 import json
@@ -18,7 +18,8 @@ def frame_no(path):
     return int(m.group(1))
 
 MODEL_PATH = "models/player_action.pt"
-PAD_RATIO = 0.2
+PAD_X_RATIO = 0.2
+PAD_Y_RATIO = 0.1
 
 ACTION_ZH = {"fire_ball": "发球", "pick_ball": "捡球", "play_ball": "打球",
              "pre_play_ball": "准备打球", "standup": "站立"}
@@ -66,7 +67,7 @@ def run(input_path, output_path=None, model_path=MODEL_PATH,
             for p in frame["people"]:
                 x1, y1, x2, y2 = p["bbox"]
                 bw, bh = x2 - x1, y2 - y1
-                px, py = bw * PAD_RATIO, bh * PAD_RATIO
+                px, py = bw * PAD_X_RATIO, bh * PAD_Y_RATIO
                 nx1 = max(int(x1 - px), 0); ny1 = max(int(y1 - py), 0)
                 nx2 = min(int(x2 + px), w - 1); ny2 = min(int(y2 + py), h - 1)
                 crop = img[ny1:ny2 + 1, nx1:nx2 + 1]

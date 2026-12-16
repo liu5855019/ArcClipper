@@ -1,0 +1,230 @@
+# codes/ui/players_editor.py
+# 导出的 players 裁剪图编辑界面：逐张查看动作与可信度，可改动作归入对应文件夹或删除。
+# 只显示还留在 exports 根目录的图片；已放进动作文件夹的图片下次不再显示。
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+)
+
+from codes.pipeline.export_dataset import (
+    ACTION_ZH,
+    ACTIONS,
+    delete_label,
+    load_labels,
+    move_label,
+    save_labels,
+)
+from codes.ui.widgets import _ImageView
+
+
+class PlayersEditorDialog(QDialog):
+    """编辑 exports 根目录下待确认的裁剪图，关闭时统一写回 labels.json。"""
+
+    def __init__(self, export_dir: str | Path, parent=None) -> None:
+        super().__init__(parent)
+        self._export_dir = Path(export_dir)
+        self.setWindowTitle(f"编辑 players - {self._export_dir.parent.name}")
+        self.resize(1040, 760)
+
+        labels = load_labels(self._export_dir)
+        self._labels = [
+            record for record in labels
+            if (self._export_dir / str(record.get("file") or "")).is_file()
+        ]
+        self._dirty = len(self._labels) != len(labels)
+        # 只有还在根目录的图片需要人工确认；已移入动作文件夹的下次不再显示。
+        self._pending = [
+            record for record in self._labels
+            if Path(str(record.get("file") or "")).parent == Path(".")
+        ]
+        self._index = 0
+        self._action_buttons: dict[str, QPushButton] = {}
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+
+        content_row = QHBoxLayout()
+        content_row.setSpacing(12)
+        left_col = QVBoxLayout()
+        left_col.setSpacing(6)
+
+        self.view = _ImageView()
+        left_col.addWidget(self.view, 1)
+
+        self.file_label = QLabel("")
+        self.file_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.file_label.setStyleSheet("color:#6e7781; font-size:11px;")
+        left_col.addWidget(self.file_label)
+
+        nav_row = QHBoxLayout()
+        self.prev_btn = QPushButton("← 上一张")
+        self.prev_btn.setToolTip("快捷键：←")
+        self.prev_btn.clicked.connect(lambda: self._go(-1))
+        nav_row.addWidget(self.prev_btn)
+        self.counter_label = QLabel("")
+        self.counter_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.counter_label.setStyleSheet("font-weight:bold;")
+        nav_row.addWidget(self.counter_label, 1)
+        self.next_btn = QPushButton("下一张 →")
+        self.next_btn.setToolTip("快捷键：→")
+        self.next_btn.clicked.connect(lambda: self._go(1))
+        nav_row.addWidget(self.next_btn)
+        left_col.addLayout(nav_row)
+
+        # 照片是竖图，按钮竖着排在右侧，分类和可信度显示在按钮上方。
+        action_col = QVBoxLayout()
+        action_col.setSpacing(6)
+        self.class_label = QLabel("")
+        self.class_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.class_label.setStyleSheet("font-weight:bold; font-size:15px;")
+        action_col.addWidget(self.class_label)
+        self.conf_label = QLabel("")
+        self.conf_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.conf_label.setStyleSheet("font-size:13px;")
+        action_col.addWidget(self.conf_label)
+        action_col.addSpacing(8)
+        for index, action in enumerate(ACTIONS, start=1):
+            button = QPushButton(f"{index} {ACTION_ZH.get(action, action)}")
+            button.setToolTip(f"{action}（快捷键 {index}）")
+            button.setMinimumSize(150, 38)
+            button.clicked.connect(lambda _=False, a=action: self._apply_action(a))
+            self._action_buttons[action] = button
+            action_col.addWidget(button)
+        self.delete_btn = QPushButton("删除 (Del)")
+        self.delete_btn.setMinimumSize(150, 38)
+        self.delete_btn.setStyleSheet("color:#cf222e;")
+        self.delete_btn.clicked.connect(self._delete_current)
+        action_col.addWidget(self.delete_btn)
+        action_col.addStretch(1)
+
+        content_row.addLayout(left_col, 1)
+        content_row.addLayout(action_col, 0)
+        layout.addLayout(content_row, 1)
+
+        self._shortcuts: list[QShortcut] = []
+        self._bind("Left", lambda: self._go(-1))
+        self._bind("Right", lambda: self._go(1))
+        for index, action in enumerate(ACTIONS, start=1):
+            self._bind(str(index), lambda a=action: self._apply_action(a))
+        self._bind("Delete", self._delete_current)
+
+        self._render()
+
+    def _bind(self, sequence: str, callback) -> None:
+        shortcut = QShortcut(QKeySequence(sequence), self)
+        shortcut.activated.connect(callback)
+        self._shortcuts.append(shortcut)
+
+    def is_empty(self) -> bool:
+        return not self._pending
+
+    def done(self, result: int) -> None:
+        self._save_if_dirty()
+        super().done(result)
+
+    def _save_if_dirty(self) -> None:
+        if not self._dirty:
+            return
+        try:
+            save_labels(self._export_dir, self._labels)
+            self._dirty = False
+        except OSError as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+
+    def _go(self, delta: int) -> None:
+        if not self._pending:
+            return
+        index = max(0, min(self._index + delta, len(self._pending) - 1))
+        if index != self._index:
+            self._index = index
+            self._render()
+
+    def _render(self) -> None:
+        if not self._pending:
+            self.counter_label.setText("0 / 0")
+            self.class_label.setText("当前分类：无")
+            self.conf_label.setText("可信度：—")
+            self.file_label.setText("没有待编辑的图片")
+            self.view.clear()
+            self.prev_btn.setEnabled(False)
+            self.next_btn.setEnabled(False)
+            self.delete_btn.setEnabled(False)
+            for button in self._action_buttons.values():
+                button.setEnabled(False)
+                button.setStyleSheet("")
+            return
+
+        record = self._pending[self._index]
+        path = self._export_dir / str(record.get("file") or "")
+        self.view.set_image(path)
+        self.counter_label.setText(f"{self._index + 1} / {len(self._pending)}")
+        action = record.get("action")
+        if action:
+            zh = ACTION_ZH.get(str(action), str(action))
+            self.class_label.setText(f"当前分类：{zh}（{action}）")
+        else:
+            self.class_label.setText("当前分类：未分类")
+        conf = record.get("action_conf")
+        if isinstance(conf, (int, float)):
+            self.conf_label.setText(f"可信度：{conf:.4f}")
+        else:
+            self.conf_label.setText("可信度：—")
+        self.file_label.setText(str(record.get("file") or ""))
+        self.prev_btn.setEnabled(self._index > 0)
+        self.next_btn.setEnabled(self._index < len(self._pending) - 1)
+        self.delete_btn.setEnabled(True)
+        for key, button in self._action_buttons.items():
+            button.setEnabled(True)
+            if key == action:
+                button.setStyleSheet(
+                    "QPushButton{background:#ddf4ff; color:#0969da; font-weight:bold;}"
+                )
+            else:
+                button.setStyleSheet("")
+
+    def _after_removed(self) -> None:
+        if not self._pending:
+            self.accept()
+            return
+        if self._index >= len(self._pending):
+            self._index = len(self._pending) - 1
+        self._render()
+
+    def _apply_action(self, action: str) -> None:
+        if not self._pending:
+            return
+        record = self._pending.pop(self._index)
+        same = record.get("action") == action
+        try:
+            move_label(self._export_dir, record, action, clear_conf=not same)
+        except OSError as exc:
+            self._pending.insert(self._index, record)
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        self._dirty = True
+        self._after_removed()
+
+    def _delete_current(self) -> None:
+        if not self._pending:
+            return
+        record = self._pending[self._index]
+        try:
+            delete_label(self._export_dir, record)
+        except OSError as exc:
+            QMessageBox.warning(self, "删除失败", str(exc))
+            return
+        self._pending.pop(self._index)
+        self._labels = [item for item in self._labels if item is not record]
+        self._dirty = True
+        self._after_removed()

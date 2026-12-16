@@ -1,36 +1,51 @@
 # codes/pipeline/export_dataset.py
-# 为训练数据导出裁剪图：按 ROI 找人结果导出全部运动员，或按动作分类结果分文件夹导出。
-# 裁剪范围与动作分类推理保持一致：bbox 四周各扩 20%（整体 1.4 倍）。
+# 为训练数据导出裁剪图：直接读取动作分类结果，导出每帧每名运动员并附带标签。
+# 裁剪范围与动作分类推理保持一致：bbox 左右各扩 20%、上下各扩 10%。
 
 from __future__ import annotations
 
 import json
 import re
+import shutil
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 
 import cv2
 
-# 与 classify_action.PAD_RATIO 保持一致；单独放这里避免界面线程导入 ultralytics。
-PAD_RATIO = 0.2
+# 与 classify_action 的 PAD_X_RATIO / PAD_Y_RATIO 保持一致；单独放这里避免界面线程导入 ultralytics。
+PAD_X_RATIO = 0.2
+PAD_Y_RATIO = 0.1
 JPEG_QUALITY = 95
+LABELS_NAME = "labels.json"
 
 Progress = Callable[[int, int], None]
 
+# 编辑界面固定的动作类别，other 用于人工归到无法判断的图片。
+ACTIONS = ("fire_ball", "play_ball", "pre_play_ball", "pick_ball", "standup", "other")
+ACTION_ZH = {
+    "fire_ball": "发球",
+    "play_ball": "打球",
+    "pre_play_ball": "准备打球",
+    "pick_ball": "捡球",
+    "standup": "站立",
+    "other": "其他",
+}
 
-def new_export_dir(work: str | Path, prefix: str) -> Path:
-    """在任务目录 exports 下新建 roi_时间戳 / action_时间戳 文件夹。"""
-    work = Path(work)
-    base = work / "exports"
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    candidate = base / f"{prefix}_{stamp}"
-    index = 2
-    while candidate.exists():
-        candidate = base / f"{prefix}_{stamp}_{index}"
-        index += 1
-    candidate.mkdir(parents=True, exist_ok=True)
-    return candidate
+
+class _Cancelled(Exception):
+    pass
+
+
+def players_export_dir(work: str | Path) -> Path | None:
+    """返回任务目录下已导出的 exports（含 labels.json）；没有则返回 None。"""
+    out_dir = Path(work) / "exports"
+    if out_dir.is_dir() and (out_dir / LABELS_NAME).is_file():
+        return out_dir
+    return None
+
+
+def _cleanup_export_dir(out_dir: Path) -> None:
+    shutil.rmtree(out_dir, ignore_errors=True)
 
 
 def _load_frames(path: Path) -> list[dict]:
@@ -66,7 +81,7 @@ def _crop_person(img, bbox) -> object | None:
         return None
     h, w = img.shape[:2]
     bw, bh = x2 - x1, y2 - y1
-    px, py = bw * PAD_RATIO, bh * PAD_RATIO
+    px, py = bw * PAD_X_RATIO, bh * PAD_Y_RATIO
     nx1 = max(int(x1 - px), 0)
     ny1 = max(int(y1 - py), 0)
     nx2 = min(int(x2 + px), w - 1)
@@ -77,135 +92,150 @@ def _crop_person(img, bbox) -> object | None:
     return crop if crop.size else None
 
 
-def _image_for_frame(cache: dict[str, object | None], image_path: str):
-    if image_path not in cache:
-        cache[image_path] = cv2.imread(image_path) if image_path else None
-    return cache[image_path]
-
-
 def _safe_dir_name(name: str) -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
     return cleaned or "unknown"
 
 
-def export_roi_crops(
+def export_players(
     work: str | Path,
     stem: str,
     progress: Progress | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> dict:
-    """读取选区找人结果，把每帧每名运动员裁剪成独立 JPG，返回统计信息。"""
+    """从动作分类结果导出每帧每名运动员的裁剪图和 labels.json 到 exports 目录。"""
     work = Path(work)
-    source = work / f"{stem}_2_roi_players.json"
-    if not source.is_file():
-        raise RuntimeError("还没有选区找人结果，先完成「选区找人」阶段。")
-    frames = _load_frames(source)
-    out_dir = new_export_dir(work, "roi")
-
-    total = sum(len(frame.get("people") or []) for frame in frames)
-    processed = 0
-    saved = 0
-    skipped_no_image = 0
-    skipped_bad_box = 0
-    cache: dict[str, object | None] = {}
-
-    for index, frame in enumerate(frames):
-        if cancelled is not None and cancelled():
-            return {"mode": "roi", "out_dir": out_dir, "saved": saved, "total": total, "cancelled": True}
-        people = frame.get("people") or []
-        image_path = str(frame.get("image_path") or "")
-        img = _image_for_frame(cache, image_path)
-        cache.clear()
-        frame_no = _frame_no(frame, index)
-        for person_index, person in enumerate(people):
-            if img is None:
-                skipped_no_image += 1
-            else:
-                crop = _crop_person(img, person.get("bbox"))
-                if crop is None:
-                    skipped_bad_box += 1
-                else:
-                    pid = _person_id(person, person_index)
-                    target = out_dir / f"{frame_no:06d}_p{pid}.jpg"
-                    if cv2.imwrite(str(target), crop, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY]):
-                        saved += 1
-                    else:
-                        skipped_bad_box += 1
-            processed += 1
-            if progress is not None:
-                progress(processed, total)
-
-    return {
-        "mode": "roi",
-        "out_dir": out_dir,
-        "saved": saved,
-        "total": total,
-        "skipped_no_image": skipped_no_image,
-        "skipped_bad_box": skipped_bad_box,
-        "cancelled": False,
-    }
-
-
-def export_action_crops(
-    work: str | Path,
-    stem: str,
-    progress: Progress | None = None,
-    cancelled: Callable[[], bool] | None = None,
-) -> dict:
-    """读取动作分类结果，把每帧每名运动员裁剪后按动作英文类别放入子文件夹。"""
-    work = Path(work)
-    source = work / f"{stem}_3_classify_action.json"
-    if not source.is_file():
+    action_source = work / f"{stem}_3_classify_action.json"
+    if not action_source.is_file():
         raise RuntimeError("还没有动作分类结果，先完成「动作分类」阶段。")
-    frames = _load_frames(source)
-    out_dir = new_export_dir(work, "action")
+    out_dir = work / "exports"
+    if out_dir.exists():
+        raise RuntimeError("exports 文件夹已存在，只能导出一次。")
 
+    frames = _load_frames(action_source)
     total = sum(len(frame.get("people") or []) for frame in frames)
+    if total <= 0:
+        raise RuntimeError("动作分类结果里没有运动员，无法导出。")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    labels: list[dict] = []
     processed = 0
-    saved = 0
-    skipped_action = 0
     skipped_no_image = 0
     skipped_bad_box = 0
-    cache: dict[str, object | None] = {}
+    skipped_write = 0
 
-    for index, frame in enumerate(frames):
-        if cancelled is not None and cancelled():
-            return {"mode": "action", "out_dir": out_dir, "saved": saved, "total": total, "cancelled": True}
-        people = frame.get("people") or []
-        image_path = str(frame.get("image_path") or "")
-        img = _image_for_frame(cache, image_path)
-        cache.clear()
-        frame_no = _frame_no(frame, index)
-        for person_index, person in enumerate(people):
-            action = person.get("action")
-            if not action:
-                skipped_action += 1
-            elif img is None:
-                skipped_no_image += 1
-            else:
-                crop = _crop_person(img, person.get("bbox"))
-                if crop is None:
-                    skipped_bad_box += 1
+    try:
+        for index, frame in enumerate(frames):
+            if cancelled is not None and cancelled():
+                raise _Cancelled
+            people = frame.get("people") or []
+            image_path = str(frame.get("image_path") or "")
+            img = cv2.imread(image_path) if image_path else None
+            frame_no = _frame_no(frame, index)
+            for person_index, person in enumerate(people):
+                if cancelled is not None and cancelled():
+                    raise _Cancelled
+                pid = _person_id(person, person_index)
+                if img is None:
+                    skipped_no_image += 1
                 else:
-                    target_dir = out_dir / _safe_dir_name(str(action))
-                    target_dir.mkdir(parents=True, exist_ok=True)
-                    pid = _person_id(person, person_index)
-                    target = target_dir / f"{frame_no:06d}_p{pid}.jpg"
-                    if cv2.imwrite(str(target), crop, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY]):
-                        saved += 1
-                    else:
+                    crop = _crop_person(img, person.get("bbox"))
+                    if crop is None:
                         skipped_bad_box += 1
-            processed += 1
-            if progress is not None:
-                progress(processed, total)
+                    else:
+                        filename = f"{stem}_{frame_no:06d}_p{pid}.jpg"
+                        target = out_dir / filename
+                        if cv2.imwrite(
+                            str(target), crop,
+                            [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY],
+                        ):
+                            labels.append({
+                                "file": filename,
+                                "frame_index": frame_no,
+                                "pn": f"p{pid}",
+                                "action": person.get("action"),
+                                "action_conf": person.get("action_conf"),
+                            })
+                        else:
+                            skipped_write += 1
+                processed += 1
+                if progress is not None:
+                    progress(processed, total)
+
+        if not labels:
+            raise RuntimeError("没有成功导出任何图片，请检查抽帧结果是否还在。")
+        save_labels(out_dir, labels)
+    except _Cancelled:
+        _cleanup_export_dir(out_dir)
+        return {"cancelled": True, "saved": len(labels), "total": total}
+    except BaseException:
+        _cleanup_export_dir(out_dir)
+        raise
 
     return {
-        "mode": "action",
+        "cancelled": False,
         "out_dir": out_dir,
-        "saved": saved,
+        "saved": len(labels),
         "total": total,
-        "skipped_action": skipped_action,
         "skipped_no_image": skipped_no_image,
         "skipped_bad_box": skipped_bad_box,
-        "cancelled": False,
+        "skipped_write": skipped_write,
     }
+
+
+def load_labels(export_dir: str | Path) -> list[dict]:
+    path = Path(export_dir) / LABELS_NAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, dict) and item.get("file")]
+
+
+def save_labels(export_dir: str | Path, labels: list[dict]) -> Path:
+    export_dir = Path(export_dir)
+    path = export_dir / LABELS_NAME
+    temp = export_dir / f"{LABELS_NAME}.tmp"
+    temp.write_text(
+        json.dumps(labels, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    temp.replace(path)
+    return path
+
+
+def move_label(
+    export_dir: str | Path,
+    record: dict,
+    action: str,
+    clear_conf: bool = True,
+) -> dict:
+    """把一张图片移动到动作文件夹，并同步更新 labels 记录。"""
+    export_dir = Path(export_dir)
+    source = export_dir / str(record.get("file") or "")
+    if not source.is_file():
+        raise FileNotFoundError(f"图片不存在：{source}")
+    target_dir = export_dir / _safe_dir_name(action)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / source.name
+    index = 2
+    while target.exists():
+        target = target_dir / f"{source.stem}_{index}{source.suffix}"
+        index += 1
+    source.replace(target)
+    record["file"] = target.relative_to(export_dir).as_posix()
+    record["action"] = action
+    if clear_conf:
+        record["action_conf"] = None
+    return record
+
+
+def delete_label(export_dir: str | Path, record: dict) -> None:
+    """永久删除一张导出图片。"""
+    path = Path(export_dir) / str(record.get("file") or "")
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from codes.pipeline import task as task_store
 from codes.pipeline.config import PipelineConfig
+from codes.pipeline.export_dataset import players_export_dir
 from codes.ui.common import (
     PREVIEW_STAGES,
     STAGE_STATUS_COLORS,
@@ -48,6 +49,7 @@ from codes.ui.common import (
     _task_log_path,
     _task_stem,
 )
+from codes.ui.players_editor import PlayersEditorDialog
 from codes.ui.widgets import (
     _DoubleClickFilter,
     _ExportThread,
@@ -147,24 +149,19 @@ class TaskDetailPageMixin:
         self.detail_annotated_btn.clicked.connect(self._open_annotated)
         self.detail_annotated_btn.setEnabled(False)
         result_row.addWidget(self.detail_annotated_btn)
-        self.detail_roi_export_btn = QPushButton("按 ROI 导出")
-        self.detail_roi_export_btn.setToolTip(
-            "读取选区找人结果，把每帧每名运动员裁剪后导出到新建文件夹\n"
-            "exports/roi_时间戳（bbox 四周扩 20%，与动作分类输入一致）"
+        self.detail_players_export_btn = QPushButton("导出players")
+        self.detail_players_export_btn.setToolTip(
+            "读取动作分类结果，把每帧每名运动员裁剪后直接导出到 exports，\n"
+            "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
         )
-        self.detail_roi_export_btn.clicked.connect(lambda: self._start_export("roi"))
-        self.detail_roi_export_btn.setEnabled(False)
-        self.detail_roi_export_btn.setHidden(True)
-        result_row.addWidget(self.detail_roi_export_btn)
-        self.detail_action_export_btn = QPushButton("按动作导出")
-        self.detail_action_export_btn.setToolTip(
-            "读取动作分类结果，把每帧每名运动员裁剪后按动作英文类别分文件夹导出到新建文件夹\n"
-            "exports/action_时间戳（bbox 四周扩 20%）"
-        )
-        self.detail_action_export_btn.clicked.connect(lambda: self._start_export("action"))
-        self.detail_action_export_btn.setEnabled(False)
-        self.detail_action_export_btn.setHidden(True)
-        result_row.addWidget(self.detail_action_export_btn)
+        self.detail_players_export_btn.clicked.connect(self._export_players)
+        self.detail_players_export_btn.setEnabled(False)
+        result_row.addWidget(self.detail_players_export_btn)
+        self.detail_players_edit_btn = QPushButton("编辑players")
+        self.detail_players_edit_btn.setToolTip("逐张检查裁剪图，修改动作分类或删除图片。")
+        self.detail_players_edit_btn.clicked.connect(self._edit_players)
+        self.detail_players_edit_btn.hide()
+        result_row.addWidget(self.detail_players_edit_btn)
         layout.addLayout(result_row)
         return page
 
@@ -641,67 +638,97 @@ class TaskDetailPageMixin:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(work)))
 
     def _refresh_export_buttons(self) -> None:
-        if not hasattr(self, "detail_roi_export_btn"):
+        if not hasattr(self, "detail_players_export_btn"):
             return
-        exporting = self._export_thread is not None
-        blocked = self.worker.is_running() or exporting
+        blocked = self.worker.is_running() or self._export_thread is not None
         task = self._task_by_path.get(self._detail_task_path) if self._detail_task_path else None
-        if task is None or blocked:
-            self.detail_roi_export_btn.setEnabled(False)
-            self.detail_action_export_btn.setEnabled(False)
+        if task is None:
+            self.detail_players_export_btn.setEnabled(False)
+            self.detail_players_export_btn.show()
+            self.detail_players_edit_btn.hide()
             return
-        work = Path(self._detail_task_path).parent
-        stem = _task_stem(task)
-        self.detail_roi_export_btn.setEnabled((work / f"{stem}_2_roi_players.json").is_file())
-        self.detail_action_export_btn.setEnabled((work / f"{stem}_3_classify_action.json").is_file())
 
-    def _start_export(self, mode: str) -> None:
+        work = Path(self._detail_task_path).parent
+        export_dir = players_export_dir(work)
+        if export_dir is not None:
+            self.detail_players_export_btn.hide()
+            self.detail_players_edit_btn.show()
+            self.detail_players_edit_btn.setEnabled(not blocked)
+            return
+
+        self.detail_players_edit_btn.hide()
+        self.detail_players_export_btn.show()
+        stem = _task_stem(task)
+        frames = bool(_stage_artifacts(work, stem, "frames", task.get("config") or {}))
+        action_ok = (work / f"{stem}_3_classify_action.json").is_file()
+        exports_exists = (work / "exports").exists()
+        self.detail_players_export_btn.setEnabled(
+            not blocked and frames and action_ok and not exports_exists
+        )
+        if blocked:
+            tip = "等任务运行/导出完成后再操作。"
+        elif exports_exists:
+            tip = "exports 已存在，只能导出一次；如需重新导出请先删除 exports 文件夹。"
+        elif not frames:
+            tip = "还没有抽帧结果，先完成「抽帧」阶段。"
+        elif not action_ok:
+            tip = "还没有动作分类结果，先完成「动作分类」阶段。"
+        else:
+            tip = (
+                "读取动作分类结果，把每帧每名运动员裁剪后直接导出到 exports，\n"
+                "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
+            )
+        self.detail_players_export_btn.setToolTip(tip)
+
+    def _export_players(self) -> None:
         if self._detail_task_path is None:
             return
         if self.worker.is_running():
             QMessageBox.information(self, "任务正在运行", "等任务完成后再导出。")
             return
         if self._export_thread is not None:
-            QMessageBox.information(self, "正在导出", "上一个导出还在进行，请稍候。")
+            QMessageBox.information(self, "正在导出", "正在导出 players，请稍候。")
             return
         task = self._task_by_path.get(self._detail_task_path)
         if task is None:
             return
         work = Path(self._detail_task_path).parent
         stem = _task_stem(task)
-        if mode == "roi":
-            source = work / f"{stem}_2_roi_players.json"
-            label = "按 ROI 导出"
-            missing = "还没有选区找人结果，先完成「选区找人」阶段。"
-        else:
-            source = work / f"{stem}_3_classify_action.json"
-            label = "按动作导出"
-            missing = "还没有动作分类结果，先完成「动作分类」阶段。"
-        if not source.is_file():
-            QMessageBox.information(self, label, missing)
+        if (work / "exports").exists():
+            QMessageBox.information(
+                self, "导出players",
+                "exports 文件夹已存在，只能导出一次。\n如需重新导出，请先删除 exports 文件夹。",
+            )
+            return
+        frames = _stage_artifacts(work, stem, "frames", task.get("config") or {})
+        if not frames:
+            QMessageBox.information(self, "导出players", "还没有抽帧结果，先完成「抽帧」阶段。")
+            return
+        action_source = work / f"{stem}_3_classify_action.json"
+        if not action_source.is_file():
+            QMessageBox.information(
+                self, "导出players", "还没有动作分类结果，先完成「动作分类」阶段。"
+            )
             return
 
-        thread = _ExportThread(work, stem, mode, self)
+        thread = _ExportThread(work, stem, self)
         self._export_thread = thread
         self._refresh_export_buttons()
         self._set_footer_status(
-            f"正在{label}…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
+            "正在导出 players…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
         )
         queued = Qt.ConnectionType.QueuedConnection
-        thread.progress.connect(
-            lambda current, total, m=mode: self._export_progress(m, current, total), queued
-        )
+        thread.progress.connect(self._export_progress, queued)
         thread.done.connect(lambda result: self._export_done(result), queued)
         thread.failed.connect(lambda message: self._export_failed(message), queued)
         thread.finished.connect(lambda: self._export_finished(thread), queued)
         thread.start()
 
-    def _export_progress(self, mode: str, current: int, total: int) -> None:
+    def _export_progress(self, current: int, total: int) -> None:
         if self.worker.is_running():
             return
-        label = "按 ROI 导出" if mode == "roi" else "按动作导出"
         self._set_footer_status(
-            f"正在{label}… {current}/{total}",
+            f"正在导出 players… {current}/{total}",
             STATUS_COLORS.get(task_store.STATUS_RUNNING),
         )
 
@@ -715,30 +742,32 @@ class TaskDetailPageMixin:
         self._restore_detail_footer()
         if result.get("cancelled"):
             return
-        mode = result.get("mode")
-        label = "按 ROI 导出" if mode == "roi" else "按动作导出"
         out_dir = Path(result["out_dir"])
         saved = int(result.get("saved") or 0)
         skipped = []
-        if result.get("skipped_action"):
-            skipped.append(f"无动作 {result['skipped_action']} 个")
         if result.get("skipped_no_image"):
             skipped.append(f"读取不到帧图片 {result['skipped_no_image']} 个")
         if result.get("skipped_bad_box"):
             skipped.append(f"bbox 无效 {result['skipped_bad_box']} 个")
-        text = f"已导出 {saved} 张裁剪图到：\n{out_dir}"
+        if result.get("skipped_write"):
+            skipped.append(f"写入失败 {result['skipped_write']} 个")
+        text = f"已导出 {saved} 张裁剪图并生成 labels.json：\n{out_dir}"
         if skipped:
             text += "\n\n跳过：" + "，".join(skipped)
 
         box = QMessageBox(self)
-        box.setWindowTitle(f"{label}完成")
+        box.setWindowTitle("导出players完成")
         box.setIcon(QMessageBox.Icon.Information)
         box.setText(text)
         open_btn = box.addButton("打开文件夹", QMessageBox.ButtonRole.AcceptRole)
+        edit_btn = box.addButton("开始编辑", QMessageBox.ButtonRole.ActionRole)
         box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
         box.exec()
-        if box.clickedButton() is open_btn and out_dir.is_dir():
+        clicked = box.clickedButton()
+        if clicked is open_btn and out_dir.is_dir():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
+        elif clicked is edit_btn:
+            self._edit_players()
 
     def _export_failed(self, message: str) -> None:
         self._restore_detail_footer()
@@ -749,3 +778,22 @@ class TaskDetailPageMixin:
             self._export_thread = None
         self._refresh_export_buttons()
         thread.deleteLater()
+
+    def _edit_players(self) -> None:
+        if self._detail_task_path is None:
+            return
+        work = Path(self._detail_task_path).parent
+        export_dir = players_export_dir(work)
+        if export_dir is None:
+            QMessageBox.information(self, "还没有导出结果", "先点「导出players」。")
+            return
+        dialog = PlayersEditorDialog(export_dir, self)
+        if dialog.is_empty():
+            QMessageBox.information(
+                self, "没有待编辑的图片",
+                f"exports 根目录下没有待确认的图片（已放入动作文件夹的不会再显示）：\n{export_dir}",
+            )
+            dialog.deleteLater()
+            return
+        dialog.exec()
+        self._refresh_export_buttons()
