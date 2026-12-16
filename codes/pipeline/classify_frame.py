@@ -37,7 +37,7 @@ def frame_no(frame):
 def classify_frame(frame):
     players = []
     for p in frame["people"]:
-        if p.get("is_player") and p.get("action"):
+        if p.get("action"):
             players.append((p["action"], p.get("action_conf", 0)))
     if not players:
         return None, None
@@ -130,12 +130,12 @@ def _prune_frame_data(data):
     """精简帧数据：只保留后续步骤(标注视频/clip_video)实际消费的字段。
 
     - frame_state_zh / num_people: 均无消费者, 删除;
-    - people: 只保留 is_player=True 的运动员, 其余人及关键点数据删除(可缩小 json 数倍)。
+    - people: 进入本阶段前已按选区只保留运动员。
     """
     for frame in data:
         frame.pop("frame_state_zh", None)
         frame.pop("num_people", None)
-        frame["people"] = [p for p in frame.get("people", []) if p.get("is_player")]
+        frame["people"] = list(frame.get("people") or [])
 
 
 def main(input_path=None, output_path=None):
@@ -162,7 +162,7 @@ def main(input_path=None, output_path=None):
             stats[state] = stats.get(state, 0) + 1
 
         # 统计两个运动员的 action 组合
-        players = [p for p in frame["people"] if p.get("is_player") and p.get("action")]
+        players = [p for p in frame["people"] if p.get("action")]
         players.sort(key=lambda p: p.get("track_id", 0))
         if len(players) >= 2:
             a1 = ACTION_ZH.get(players[0]["action"], players[0]["action"])

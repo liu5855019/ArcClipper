@@ -77,6 +77,46 @@ class _PreviewThread(QThread):
         else:
             self.ready.emit(folder)
 
+class _ExportThread(QThread):
+    """在后台把运动员裁剪图导出到新的 exports 文件夹，避免界面卡死。"""
+
+    progress = Signal(int, int)
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, work: Path, stem: str, mode: str, parent=None) -> None:
+        super().__init__(parent)
+        self._work = Path(work)
+        self._stem = stem
+        self._mode = mode
+
+    def run(self) -> None:
+        try:
+            from codes.pipeline.export_dataset import (
+                export_action_crops,
+                export_roi_crops,
+            )
+
+            if self._mode == "action":
+                result = export_action_crops(
+                    self._work,
+                    self._stem,
+                    progress=self.progress.emit,
+                    cancelled=self.isInterruptionRequested,
+                )
+            else:
+                result = export_roi_crops(
+                    self._work,
+                    self._stem,
+                    progress=self.progress.emit,
+                    cancelled=self.isInterruptionRequested,
+                )
+        except Exception as exc:  # noqa: BLE001 - 通过信号把原因交回界面
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        else:
+            self.done.emit(result)
+
+
 class _MergeThread(QThread):
     """在后台把剩余分段拼成成片，避免合成大文件时界面卡死。"""
 

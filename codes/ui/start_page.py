@@ -637,6 +637,8 @@ class StartPageMixin:
         if hasattr(self, "segment_merge_btn"):
             self.segment_merge_btn.setEnabled(not running and bool(self._segment_paths))
             self.segment_delete_btn.setEnabled(not running and self._segment_selected is not None)
+        if hasattr(self, "_refresh_export_buttons"):
+            self._refresh_export_buttons()
 
         tips = []
         if has_video and self._roi_problems:

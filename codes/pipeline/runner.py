@@ -40,11 +40,11 @@ class Context:
     # ---- 产物路径（与各模块默认命名一致）----
     @property
     def predict_json(self) -> Path:
-        return self.work / f"{self.stem}.json"
+        return self.work / f"{self.stem}_1_person_predict.json"
 
     @property
     def players_json(self) -> Path:
-        return self.work / f"{self.stem}_2_classify_players.json"
+        return self.work / f"{self.stem}_2_roi_players.json"
 
     @property
     def action_json(self) -> Path:
@@ -228,15 +228,12 @@ def _run_predict(ctx: Context, hooks: Hooks, cancel) -> None:
                 people.append({
                     "bbox": box.xyxy.tolist()[0],
                     "bbox_conf": conf,
-                    "class_id": cls_id,
-                    "class_name": str(names.get(cls_id, "person")),
                 })
         people.sort(key=lambda p: p["bbox_conf"], reverse=True)
         marked += len(people)
         all_frames.append({
             "frame_index": frame_no,
             "image_path": str(result.path),
-            "num_people": len(people),
             "people": people,
         })
         if total:
@@ -310,17 +307,12 @@ def _run_players(ctx: Context, hooks: Hooks, cancel) -> None:
             cy = (float(bbox[1]) + float(bbox[3])) / 2.0 / height
             if not _point_in_polygon(cx, cy, polygon):
                 continue
-            person["is_player"] = True
-            person["is_primary"] = False
             players.append(person)
         # 固定镜头下按画面从左到右编号，给下游动作统计一个稳定的 track_id。
         players.sort(key=lambda p: float(p["bbox"][0]) + float(p["bbox"][2]))
         for index, person in enumerate(players):
             person["track_id"] = index
-            person["rank"] = index + 1
-            person["is_primary"] = index == 0
         frame["people"] = players
-        frame["num_players"] = len(players)
         kept += len(players)
 
     tmp = ctx.players_json.with_name(ctx.players_json.name + ".tmp")
@@ -333,8 +325,15 @@ def _run_players(ctx: Context, hooks: Hooks, cancel) -> None:
 def _run_action(ctx: Context, hooks: Hooks, cancel) -> None:
     from .classify_action import run as action_run
 
-    hooks.log("动作分类中（逐球员实例推理，耗时取决于人数）…")
-    action_run(str(ctx.players_json), str(ctx.action_json), model_path=ctx.cfg.action_model)
+    _check_cancel(cancel)
+    hooks.log("开始动作分类（逐球员实例推理，耗时取决于人数）…")
+    action_run(
+        str(ctx.players_json),
+        str(ctx.action_json),
+        model_path=ctx.cfg.action_model,
+        progress=lambda current, total: hooks.progress("action", current, total),
+    )
+    hooks.log(f"动作分类完成：{ctx.action_json}")
 
 
 def _run_frame(ctx: Context, hooks: Hooks, cancel) -> None:

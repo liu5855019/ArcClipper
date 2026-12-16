@@ -48,7 +48,12 @@ from codes.ui.common import (
     _task_log_path,
     _task_stem,
 )
-from codes.ui.widgets import _DoubleClickFilter, _ImageView, _PreviewThread
+from codes.ui.widgets import (
+    _DoubleClickFilter,
+    _ExportThread,
+    _ImageView,
+    _PreviewThread,
+)
 
 
 class TaskDetailPageMixin:
@@ -85,8 +90,22 @@ class TaskDetailPageMixin:
 
         splitter = QSplitter(Qt.Orientation.Vertical)
 
-        stages_box = QGroupBox("处理阶段")
+        stages_box = QWidget()
         stages_layout = QVBoxLayout(stages_box)
+        stages_layout.setContentsMargins(0, 0, 0, 0)
+        stages_layout.setSpacing(6)
+        stages_header = QHBoxLayout()
+        stages_title = QLabel("处理阶段")
+        stages_title.setStyleSheet("font-weight:bold;")
+        stages_header.addWidget(stages_title)
+        stages_header.addStretch(1)
+        self.detail_dir_btn = QPushButton("打开目录")
+        self.detail_dir_btn.clicked.connect(self._open_detail_work_dir)
+        stages_header.addWidget(self.detail_dir_btn)
+        self.detail_config_btn = QPushButton("查看配置")
+        self.detail_config_btn.clicked.connect(lambda: self._show_task_config(self._detail_task_path))
+        stages_header.addWidget(self.detail_config_btn)
+        stages_layout.addLayout(stages_header)
         self.stage_table = QTableWidget(0, 4)
         self.stage_table.setHorizontalHeaderLabels(["阶段", "状态", "耗时", "产物"])
         self.stage_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -111,7 +130,7 @@ class TaskDetailPageMixin:
         splitter.addWidget(self.log_box)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([360, 200])
+        splitter.setSizes([350, 210])
         layout.addWidget(splitter, 1)
 
         result_row = QHBoxLayout()
@@ -128,12 +147,22 @@ class TaskDetailPageMixin:
         self.detail_annotated_btn.clicked.connect(self._open_annotated)
         self.detail_annotated_btn.setEnabled(False)
         result_row.addWidget(self.detail_annotated_btn)
-        self.detail_dir_btn = QPushButton("打开目录")
-        self.detail_dir_btn.clicked.connect(self._open_detail_work_dir)
-        result_row.addWidget(self.detail_dir_btn)
-        self.detail_config_btn = QPushButton("查看配置")
-        self.detail_config_btn.clicked.connect(lambda: self._show_task_config(self._detail_task_path))
-        result_row.addWidget(self.detail_config_btn)
+        self.detail_roi_export_btn = QPushButton("按 ROI 导出")
+        self.detail_roi_export_btn.setToolTip(
+            "读取选区找人结果，把每帧每名运动员裁剪后导出到新建文件夹\n"
+            "exports/roi_时间戳（bbox 四周扩 20%，与动作分类输入一致）"
+        )
+        self.detail_roi_export_btn.clicked.connect(lambda: self._start_export("roi"))
+        self.detail_roi_export_btn.setEnabled(False)
+        result_row.addWidget(self.detail_roi_export_btn)
+        self.detail_action_export_btn = QPushButton("按动作导出")
+        self.detail_action_export_btn.setToolTip(
+            "读取动作分类结果，把每帧每名运动员裁剪后按动作英文类别分文件夹导出到新建文件夹\n"
+            "exports/action_时间戳（bbox 四周扩 20%）"
+        )
+        self.detail_action_export_btn.clicked.connect(lambda: self._start_export("action"))
+        self.detail_action_export_btn.setEnabled(False)
+        result_row.addWidget(self.detail_action_export_btn)
         layout.addLayout(result_row)
         return page
 
@@ -246,6 +275,7 @@ class TaskDetailPageMixin:
         self.detail_annotated_btn.setEnabled(bool(_annotated_path(task, work)))
         self._render_stages(task, work)
         self._render_log(task_path, work)
+        self._refresh_export_buttons()
 
     def _refresh_detail_live(self, task: dict) -> None:
         if self._detail_task_path is None or self._detail_task_path != self._current_task_path:
@@ -263,6 +293,7 @@ class TaskDetailPageMixin:
         work = Path(self._detail_task_path).parent
         self.detail_annotated_btn.setEnabled(bool(_annotated_path(task, work)))
         self._render_stages(task, work)
+        self._refresh_export_buttons()
 
     def _render_stages(self, task: dict, work: Path) -> None:
         stages = _stages_for_task(task, work)
@@ -606,3 +637,113 @@ class TaskDetailPageMixin:
         work = Path(self._detail_task_path).parent
         if work.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(work)))
+
+    def _refresh_export_buttons(self) -> None:
+        if not hasattr(self, "detail_roi_export_btn"):
+            return
+        exporting = self._export_thread is not None
+        blocked = self.worker.is_running() or exporting
+        task = self._task_by_path.get(self._detail_task_path) if self._detail_task_path else None
+        if task is None or blocked:
+            self.detail_roi_export_btn.setEnabled(False)
+            self.detail_action_export_btn.setEnabled(False)
+            return
+        work = Path(self._detail_task_path).parent
+        stem = _task_stem(task)
+        self.detail_roi_export_btn.setEnabled((work / f"{stem}_2_roi_players.json").is_file())
+        self.detail_action_export_btn.setEnabled((work / f"{stem}_3_classify_action.json").is_file())
+
+    def _start_export(self, mode: str) -> None:
+        if self._detail_task_path is None:
+            return
+        if self.worker.is_running():
+            QMessageBox.information(self, "任务正在运行", "等任务完成后再导出。")
+            return
+        if self._export_thread is not None:
+            QMessageBox.information(self, "正在导出", "上一个导出还在进行，请稍候。")
+            return
+        task = self._task_by_path.get(self._detail_task_path)
+        if task is None:
+            return
+        work = Path(self._detail_task_path).parent
+        stem = _task_stem(task)
+        if mode == "roi":
+            source = work / f"{stem}_2_roi_players.json"
+            label = "按 ROI 导出"
+            missing = "还没有选区找人结果，先完成「选区找人」阶段。"
+        else:
+            source = work / f"{stem}_3_classify_action.json"
+            label = "按动作导出"
+            missing = "还没有动作分类结果，先完成「动作分类」阶段。"
+        if not source.is_file():
+            QMessageBox.information(self, label, missing)
+            return
+
+        thread = _ExportThread(work, stem, mode, self)
+        self._export_thread = thread
+        self._refresh_export_buttons()
+        self._set_footer_status(
+            f"正在{label}…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
+        )
+        queued = Qt.ConnectionType.QueuedConnection
+        thread.progress.connect(
+            lambda current, total, m=mode: self._export_progress(m, current, total), queued
+        )
+        thread.done.connect(lambda result: self._export_done(result), queued)
+        thread.failed.connect(lambda message: self._export_failed(message), queued)
+        thread.finished.connect(lambda: self._export_finished(thread), queued)
+        thread.start()
+
+    def _export_progress(self, mode: str, current: int, total: int) -> None:
+        if self.worker.is_running():
+            return
+        label = "按 ROI 导出" if mode == "roi" else "按动作导出"
+        self._set_footer_status(
+            f"正在{label}… {current}/{total}",
+            STATUS_COLORS.get(task_store.STATUS_RUNNING),
+        )
+
+    def _restore_detail_footer(self) -> None:
+        task = self._task_by_path.get(self._detail_task_path) if self._detail_task_path else None
+        if task is not None and not self.worker.is_running():
+            status = str(task.get("status") or "")
+            self._set_footer_status(self._task_status_text(task), STATUS_COLORS.get(status))
+
+    def _export_done(self, result: dict) -> None:
+        self._restore_detail_footer()
+        if result.get("cancelled"):
+            return
+        mode = result.get("mode")
+        label = "按 ROI 导出" if mode == "roi" else "按动作导出"
+        out_dir = Path(result["out_dir"])
+        saved = int(result.get("saved") or 0)
+        skipped = []
+        if result.get("skipped_action"):
+            skipped.append(f"无动作 {result['skipped_action']} 个")
+        if result.get("skipped_no_image"):
+            skipped.append(f"读取不到帧图片 {result['skipped_no_image']} 个")
+        if result.get("skipped_bad_box"):
+            skipped.append(f"bbox 无效 {result['skipped_bad_box']} 个")
+        text = f"已导出 {saved} 张裁剪图到：\n{out_dir}"
+        if skipped:
+            text += "\n\n跳过：" + "，".join(skipped)
+
+        box = QMessageBox(self)
+        box.setWindowTitle(f"{label}完成")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(text)
+        open_btn = box.addButton("打开文件夹", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is open_btn and out_dir.is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
+
+    def _export_failed(self, message: str) -> None:
+        self._restore_detail_footer()
+        QMessageBox.warning(self, "导出失败", message)
+
+    def _export_finished(self, thread: _ExportThread) -> None:
+        if thread is self._export_thread:
+            self._export_thread = None
+        self._refresh_export_buttons()
+        thread.deleteLater()

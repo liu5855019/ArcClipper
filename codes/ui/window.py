@@ -27,7 +27,7 @@ from codes.ui.app_settings import AppSettings
 from codes.ui.settings_page import SettingsPageMixin
 from codes.ui.start_page import StartPageMixin
 from codes.ui.tasks_page import TasksPageMixin
-from codes.ui.widgets import _PreviewThread
+from codes.ui.widgets import _ExportThread, _PreviewThread
 from codes.ui.worker_client import PipelineProcess
 
 
@@ -49,6 +49,7 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
         self._cancel_all = False
         self._closing = False
         self._preview_thread: _PreviewThread | None = None
+        self._export_thread: _ExportThread | None = None
         self._last_dir = ""
         self._current_logs: list[str] = []
 
@@ -223,6 +224,9 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
             self._preview_thread.wait(5000)
         if self._merge_thread is not None and self._merge_thread.isRunning():
             self._merge_thread.wait(5000)
+        if self._export_thread is not None and self._export_thread.isRunning():
+            self._export_thread.requestInterruption()
+            self._export_thread.wait(5000)
         self.segment_player.stop()
         self._mark_current_cancelled()
         self._persist_config_draft()
