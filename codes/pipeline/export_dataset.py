@@ -1,5 +1,5 @@
 # codes/pipeline/export_dataset.py
-# 为训练数据导出裁剪图：直接读取动作分类结果，导出每帧每名运动员并附带标签。
+# 为训练数据导出裁剪图：直接读取动作分类结果，统一导出到 {output}/datasets/{视频名}_dataset。
 # 裁剪范围与动作分类推理保持一致：bbox 左右各扩 20%、上下各扩 10%。
 
 from __future__ import annotations
@@ -155,17 +155,17 @@ class _Cancelled(Exception):
     pass
 
 
-def dataset_dir(work: str | Path, stem: str) -> Path:
-    """数据集导出目录：任务目录下的 <视频名>_dataset。"""
-    return Path(work) / f"{_safe_dir_name(stem)}_dataset"
+def dataset_dir(output_root: str | Path, name: str) -> Path:
+    """数据集导出目录：{output}/datasets/{视频名}_dataset。"""
+    return Path(output_root) / "datasets" / f"{_safe_dir_name(name)}_dataset"
 
 
-def players_export_dir(work: str | Path, stem: str) -> Path | None:
-    """返回任务目录下已存在的数据集目录；没有则返回 None。
+def players_export_dir(output_root: str | Path, name: str) -> Path | None:
+    """返回 {output}/datasets 下已存在的数据集目录；没有则返回 None。
 
     labels.json 只用于辅助显示分类和置信度，不作为数据集存在的必要条件。
     """
-    out_dir = dataset_dir(work, stem)
+    out_dir = dataset_dir(output_root, name)
     if out_dir.is_dir():
         return out_dir
     return None
@@ -225,19 +225,19 @@ def _safe_dir_name(name: str) -> str:
 
 
 def export_players(
-    work: str | Path,
+    action_source: str | Path,
+    out_dir: str | Path,
     stem: str,
     progress: Progress | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> dict:
-    """从动作分类结果导出每帧每名运动员的裁剪图和 labels.json 到 <视频名>_dataset 目录。"""
-    work = Path(work)
-    action_source = work / f"{stem}_3_classify_action.json"
+    """从动作分类结果导出每帧每名运动员的裁剪图和 labels.json 到数据集目录。"""
+    action_source = Path(action_source)
+    out_dir = Path(out_dir)
     if not action_source.is_file():
         raise RuntimeError("还没有动作分类结果，先完成「动作分类」阶段。")
-    out_dir = dataset_dir(work, stem)
     if out_dir.exists():
-        raise RuntimeError(f"{out_dir.name} 文件夹已存在，只能导出一次。")
+        raise RuntimeError(f"{out_dir} 文件夹已存在，只能导出一次。")
 
     frames = _load_frames(action_source)
     total = sum(len(frame.get("people") or []) for frame in frames)
@@ -251,6 +251,8 @@ def export_players(
     skipped_bad_box = 0
     skipped_write = 0
 
+    # 取消/失败时只清掉本次新建的视频目录，保留 datasets 下其他视频的结果
+    # （out_dir 创建前已确认不存在，所以这里删除是安全的）。
     try:
         for index, frame in enumerate(frames):
             if cancelled is not None and cancelled():

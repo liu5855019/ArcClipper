@@ -715,7 +715,7 @@ class TaskDetailPageMixin:
         result_row.addWidget(self.detail_annotated_btn)
         self.detail_players_export_btn = QPushButton("导出数据集")
         self.detail_players_export_btn.setToolTip(
-            "读取动作分类结果，把每帧每名运动员裁剪后导出到 <视频名>_dataset 文件夹，\n"
+            "读取动作分类结果，把每帧每名运动员裁剪后导出到 输出目录\\datasets\\<视频名>_dataset 文件夹，\n"
             "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
         )
         self.detail_players_export_btn.clicked.connect(self._export_players)
@@ -1214,7 +1214,9 @@ class TaskDetailPageMixin:
 
         work = Path(self._detail_task_path).parent
         stem = _task_stem(task)
-        export_dir = players_export_dir(work, stem)
+        out_root = self._out_root()
+        dataset_name = work.name
+        export_dir = players_export_dir(out_root, dataset_name)
         if export_dir is not None:
             self.detail_players_export_btn.hide()
             self.detail_players_edit_btn.show()
@@ -1225,7 +1227,7 @@ class TaskDetailPageMixin:
         self.detail_players_export_btn.show()
         frames = bool(_stage_artifacts(work, stem, "frames", task.get("config") or {}))
         action_ok = (work / f"{stem}_3_classify_action.json").is_file()
-        dataset_exists = dataset_dir(work, stem).exists()
+        dataset_exists = dataset_dir(out_root, dataset_name).exists()
         self.detail_players_export_btn.setEnabled(
             not blocked and frames and action_ok and not dataset_exists
         )
@@ -1239,7 +1241,8 @@ class TaskDetailPageMixin:
             tip = "还没有动作分类结果，先完成「动作分类」阶段。"
         else:
             tip = (
-                "读取动作分类结果，把每帧每名运动员裁剪后导出到 <视频名>_dataset 文件夹，\n"
+                "读取动作分类结果，把每帧每名运动员裁剪后导出到\n"
+                f"{dataset_dir(out_root, dataset_name)} 文件夹，\n"
                 "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
             )
         self.detail_players_export_btn.setToolTip(tip)
@@ -1258,10 +1261,12 @@ class TaskDetailPageMixin:
             return
         work = Path(self._detail_task_path).parent
         stem = _task_stem(task)
-        if dataset_dir(work, stem).exists():
+        out_dir = dataset_dir(self._out_root(), work.name)
+        if out_dir.exists():
             QMessageBox.information(
                 self, "导出数据集",
-                "数据集文件夹已存在，只能导出一次。\n如需重新导出，请先删除该文件夹。",
+                "数据集文件夹已存在，只能导出一次。\n如需重新导出，请先删除该文件夹。\n\n"
+                f"{out_dir}",
             )
             return
         frames = _stage_artifacts(work, stem, "frames", task.get("config") or {})
@@ -1275,7 +1280,7 @@ class TaskDetailPageMixin:
             )
             return
 
-        thread = _ExportThread(work, stem, self)
+        thread = _ExportThread(action_source, out_dir, stem, self)
         self._export_thread = thread
         self._refresh_export_buttons()
         self._set_footer_status(
@@ -1347,11 +1352,7 @@ class TaskDetailPageMixin:
         if self._detail_task_path is None:
             return
         work = Path(self._detail_task_path).parent
-        task = self._task_by_path.get(self._detail_task_path)
-        if task is None:
-            return
-        stem = _task_stem(task)
-        export_dir = players_export_dir(work, stem)
+        export_dir = players_export_dir(self._out_root(), work.name)
         if export_dir is None:
             QMessageBox.information(self, "还没有导出结果", "先点「导出数据集」。")
             return

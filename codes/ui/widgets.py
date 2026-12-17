@@ -78,15 +78,16 @@ class _PreviewThread(QThread):
             self.ready.emit(folder)
 
 class _ExportThread(QThread):
-    """在后台把运动员裁剪图和标签导出到新的 <视频名>_dataset 文件夹，避免界面卡死。"""
+    """在后台把运动员裁剪图和标签导出到 {output}/datasets/{视频名}_dataset 文件夹，避免界面卡死。"""
 
     progress = Signal(int, int)
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, work: Path, stem: str, parent=None) -> None:
+    def __init__(self, action_source: Path, out_dir: Path, stem: str, parent=None) -> None:
         super().__init__(parent)
-        self._work = Path(work)
+        self._action_source = Path(action_source)
+        self._out_dir = Path(out_dir)
         self._stem = stem
 
     def run(self) -> None:
@@ -94,7 +95,8 @@ class _ExportThread(QThread):
             from codes.pipeline.export_dataset import export_players
 
             result = export_players(
-                self._work,
+                self._action_source,
+                self._out_dir,
                 self._stem,
                 progress=self.progress.emit,
                 cancelled=self.isInterruptionRequested,
