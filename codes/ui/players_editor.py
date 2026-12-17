@@ -34,6 +34,12 @@ class PlayersEditorDialog(QDialog):
     def __init__(self, export_dir: str | Path, parent=None) -> None:
         super().__init__(parent)
         self._export_dir = Path(export_dir)
+        # 打开编辑界面时先把六个动作文件夹建好，归类时直接往里放。
+        try:
+            for action in ACTIONS:
+                (self._export_dir / action).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "创建文件夹失败", str(exc))
         self.setWindowTitle(f"编辑数据集 - {self._export_dir.parent.name}")
         self.resize(900, 900)
 
