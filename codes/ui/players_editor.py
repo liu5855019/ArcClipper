@@ -1,6 +1,6 @@
 # codes/ui/players_editor.py
 # 导出的 players 裁剪图编辑界面：逐张查看动作与可信度，可改动作归入对应文件夹或删除。
-# 只显示还留在 exports 根目录的图片；已放进动作文件夹的图片下次不再显示。
+# 只显示还留在数据集根目录的图片；已放进动作文件夹的图片下次不再显示。
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from codes.ui.widgets import _ImageView
 
 
 class PlayersEditorDialog(QDialog):
-    """编辑 exports 根目录下待确认的裁剪图，关闭时统一写回 labels.json。"""
+    """编辑数据集根目录下待确认的裁剪图，关闭时统一写回 labels.json。"""
 
     def __init__(self, export_dir: str | Path, parent=None) -> None:
         super().__init__(parent)

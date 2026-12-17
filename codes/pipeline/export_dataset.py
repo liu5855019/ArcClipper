@@ -36,9 +36,14 @@ class _Cancelled(Exception):
     pass
 
 
-def players_export_dir(work: str | Path) -> Path | None:
-    """返回任务目录下已导出的 exports（含 labels.json）；没有则返回 None。"""
-    out_dir = Path(work) / "exports"
+def dataset_dir(work: str | Path, stem: str) -> Path:
+    """数据集导出目录：任务目录下的 <视频名>_dataset。"""
+    return Path(work) / f"{_safe_dir_name(stem)}_dataset"
+
+
+def players_export_dir(work: str | Path, stem: str) -> Path | None:
+    """返回任务目录下已导出的数据集目录（含 labels.json）；没有则返回 None。"""
+    out_dir = dataset_dir(work, stem)
     if out_dir.is_dir() and (out_dir / LABELS_NAME).is_file():
         return out_dir
     return None
@@ -103,14 +108,14 @@ def export_players(
     progress: Progress | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> dict:
-    """从动作分类结果导出每帧每名运动员的裁剪图和 labels.json 到 exports 目录。"""
+    """从动作分类结果导出每帧每名运动员的裁剪图和 labels.json 到 <视频名>_dataset 目录。"""
     work = Path(work)
     action_source = work / f"{stem}_3_classify_action.json"
     if not action_source.is_file():
         raise RuntimeError("还没有动作分类结果，先完成「动作分类」阶段。")
-    out_dir = work / "exports"
+    out_dir = dataset_dir(work, stem)
     if out_dir.exists():
-        raise RuntimeError("exports 文件夹已存在，只能导出一次。")
+        raise RuntimeError(f"{out_dir.name} 文件夹已存在，只能导出一次。")
 
     frames = _load_frames(action_source)
     total = sum(len(frame.get("people") or []) for frame in frames)
