@@ -31,6 +31,35 @@ ACTION_ZH = {
     "other": "其他",
 }
 
+# 推荐样本比例（见 docs/action-labeling-rules.md），编辑完成后用来检查分布。
+RECOMMENDED_RATIOS = {
+    "fire_ball": 0.11,
+    "pick_ball": 0.13,
+    "play_ball": 0.25,
+    "pre_play_ball": 0.18,
+    "standup": 0.18,
+    "other": 0.15,
+}
+
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+
+def dataset_counts(export_dir: str | Path) -> dict[str, int]:
+    """按动作文件夹统计图片数量；没建文件夹的动作记为 0。"""
+    export_dir = Path(export_dir)
+    counts: dict[str, int] = {}
+    for action in ACTIONS:
+        folder = export_dir / _safe_dir_name(action)
+        if not folder.is_dir():
+            counts[action] = 0
+            continue
+        counts[action] = sum(
+            1
+            for path in folder.iterdir()
+            if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+        )
+    return counts
+
 
 class _Cancelled(Exception):
     pass

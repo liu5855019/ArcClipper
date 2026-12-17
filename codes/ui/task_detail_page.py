@@ -35,7 +35,13 @@ from PySide6.QtWidgets import (
 
 from codes.pipeline import task as task_store
 from codes.pipeline.config import PipelineConfig
-from codes.pipeline.export_dataset import dataset_dir, players_export_dir
+from codes.pipeline.export_dataset import (
+    ACTION_ZH,
+    RECOMMENDED_RATIOS,
+    dataset_counts,
+    dataset_dir,
+    players_export_dir,
+)
 from codes.ui.common import (
     PREVIEW_STAGES,
     STAGE_STATUS_COLORS,
@@ -793,11 +799,95 @@ class TaskDetailPageMixin:
             return
         dialog = PlayersEditorDialog(export_dir, self)
         if dialog.is_empty():
-            QMessageBox.information(
-                self, "没有待编辑的图片",
-                f"数据集根目录下没有待确认的图片（已放入动作文件夹的不会再显示）：\n{export_dir}",
-            )
             dialog.deleteLater()
+            self._show_dataset_summary(export_dir)
             return
         dialog.exec()
         self._refresh_export_buttons()
+
+    def _show_dataset_summary(self, export_dir: Path) -> None:
+        """所有图片都已归类时，展示各类数量、实际比例与推荐比例。"""
+        counts = dataset_counts(export_dir)
+        total = sum(counts.values())
+        if total <= 0:
+            QMessageBox.information(
+                self, "数据集是空的", f"数据集文件夹里还没有图片：\n{export_dir}"
+            )
+            return
+
+        severe_gap = 0.05  # 与推荐比例相差 5 个百分点及以上视为严重不符合
+        dialog = QDialog(self)
+        dialog.setWindowTitle("数据集已全部分类")
+        dialog.resize(680, 460)
+        layout = QVBoxLayout(dialog)
+
+        tip = QLabel(
+            f"共 {total} 张；实际比例与推荐比例相差 {severe_gap:.0%} 及以上时标红。"
+        )
+        layout.addWidget(tip)
+
+        table = QTableWidget(len(counts) + 1, 4, dialog)
+        table.setHorizontalHeaderLabels(["分类", "数量", "实际比例", "推荐比例"])
+        table.verticalHeader().setVisible(False)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        table.setShowGrid(False)
+        table.setAlternatingRowColors(True)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, 4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+            header_item = table.horizontalHeaderItem(column)
+            if header_item is not None:
+                header_item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
+
+        red = QColor("#cf222e")
+        for row, (action, count) in enumerate(counts.items()):
+            ratio = count / total
+            recommended = RECOMMENDED_RATIOS.get(action, 0.0)
+            severe = abs(ratio - recommended) >= severe_gap
+            values = [
+                f"{ACTION_ZH.get(action, action)}（{action}）",
+                str(count),
+                f"{ratio:.1%}",
+                f"{recommended:.0%}",
+            ]
+            for column, text in enumerate(values):
+                item = QTableWidgetItem(text)
+                if column > 0:
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                    )
+                if severe and column == 2:
+                    item.setForeground(red)
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                table.setItem(row, column, item)
+
+        total_row = len(counts)
+        for column, text in enumerate(["合计", str(total), "100%", ""]):
+            item = QTableWidgetItem(text)
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
+            if column > 0:
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
+            table.setItem(total_row, column, item)
+        layout.addWidget(table, 1)
+
+        buttons = QDialogButtonBox(dialog)
+        open_btn = buttons.addButton("打开目录", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton("关闭", QDialogButtonBox.ButtonRole.RejectRole)
+        open_btn.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(export_dir))
+        ))
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+        dialog.deleteLater()
