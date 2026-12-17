@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -292,6 +293,8 @@ class DedupeReviewDialog(QDialog):
         self.group_list.setIconSize(QSize(60, 76))
         self.group_list.setSpacing(4)
         self.group_list.currentRowChanged.connect(self._show_group)
+        self.group_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.group_list.customContextMenuRequested.connect(self._show_group_menu)
         splitter.addWidget(self.group_list)
 
         self.cards_widget = QWidget()
@@ -575,6 +578,45 @@ class DedupeReviewDialog(QDialog):
         self._selected = {name for group in self._groups for name in group[1:]}
         self._refresh_views()
 
+    def _show_group_menu(self, pos) -> None:
+        if self._thread is not None or not self._groups:
+            return
+        item = self.group_list.itemAt(pos)
+        if item is None:
+            return
+        row = self.group_list.row(item)
+        if row < 0 or row >= len(self._groups):
+            return
+        self.group_list.setCurrentRow(row)
+        menu = QMenu(self)
+        recommended = menu.addAction("推荐去重")
+        recommended.setToolTip("只保留第一张，移走其余重复图")
+        half = menu.addAction("去除一半(隔一去一)")
+        half.setToolTip("保留第 1、3、5…张，移走第 2、4、6…张")
+        chosen = menu.exec(self.group_list.viewport().mapToGlobal(pos))
+        if chosen is recommended:
+            self._apply_group_rule(row, recommended=True)
+        elif chosen is half:
+            self._apply_group_rule(row, recommended=False)
+
+    def _apply_group_rule(self, row: int, recommended: bool) -> None:
+        """直接对当前组执行去重：推荐去重保留第一张，去除一半保留奇数位。"""
+        if row < 0 or row >= len(self._groups):
+            return
+        group = self._groups[row]
+        chosen = group[1:] if recommended else group[1::2]
+        if not chosen:
+            return
+        self._selected.difference_update(group)
+        moved = self._move_chosen(sorted(chosen))
+        if moved is None:
+            return
+        rule = "推荐去重" if recommended else "去除一半(隔一去一)"
+        self.status_label.setText(
+            f"当前组已按「{rule}」移走 {moved} 张；剩余 {len(self._groups)} 组重复，"
+            f"共 {sum(len(g) - 1 for g in self._groups)} 张重复图"
+        )
+
     def _clear_selection(self) -> None:
         self._selected.clear()
         self._refresh_views()
@@ -591,11 +633,21 @@ class DedupeReviewDialog(QDialog):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        moved = self._move_chosen(chosen)
+        if moved is None:
+            return
+        self.status_label.setText(
+            f"已移走 {moved} 张；剩余 {len(self._groups)} 组重复，"
+            f"共 {sum(len(group) - 1 for group in self._groups)} 张重复图"
+        )
+
+    def _move_chosen(self, chosen: list[str]) -> int | None:
+        """把指定图片移到 _duplicates 并同步刷新重复组；失败返回 None。"""
         try:
             moved = move_to_duplicates(self._export_dir, self._action, chosen)
         except OSError as exc:
             QMessageBox.warning(self, "移走失败", str(exc))
-            return
+            return None
         self.moved_count += moved
         # 不关闭窗口：从重复组里去掉已移走的图，刷新比例和剩余重复组。
         old_row = self._current_group
@@ -610,10 +662,7 @@ class DedupeReviewDialog(QDialog):
         self._refresh_distribution()
         self._update_info_text()
         self._update_selection_ui()
-        self.status_label.setText(
-            f"已移走 {moved} 张；剩余 {len(self._groups)} 组重复，"
-            f"共 {sum(len(group) - 1 for group in self._groups)} 张重复图"
-        )
+        return moved
 
     def done(self, result: int) -> None:
         if self._thread is not None and self._thread.isRunning():
