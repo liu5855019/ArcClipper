@@ -122,11 +122,12 @@ def move_to_duplicates(
     action: str,
     filenames: list[str],
 ) -> int:
-    """把用户选中的图片移到 <数据集>/_duplicates/<分类>/，并同步 labels.json。"""
+    """把用户选中的图片移到 <数据集>/_duplicates/<分类>/，并同步 labels.json（若存在）。"""
     export_dir = Path(export_dir)
     folder = export_dir / _safe_dir_name(action)
     target_dir = export_dir / DUPLICATES_DIR / _safe_dir_name(action)
-    labels = load_labels(export_dir)
+    has_labels = (export_dir / LABELS_NAME).is_file()
+    labels = load_labels(export_dir) if has_labels else []
     moved = 0
     for name in filenames:
         source = folder / name
@@ -145,7 +146,7 @@ def move_to_duplicates(
             record for record in labels
             if str(record.get("file") or "") not in (relative, name)
         ]
-    if moved:
+    if moved and has_labels:
         save_labels(export_dir, labels)
     return moved
 
@@ -160,9 +161,12 @@ def dataset_dir(work: str | Path, stem: str) -> Path:
 
 
 def players_export_dir(work: str | Path, stem: str) -> Path | None:
-    """返回任务目录下已导出的数据集目录（含 labels.json）；没有则返回 None。"""
+    """返回任务目录下已存在的数据集目录；没有则返回 None。
+
+    labels.json 只用于辅助显示分类和置信度，不作为数据集存在的必要条件。
+    """
     out_dir = dataset_dir(work, stem)
-    if out_dir.is_dir() and (out_dir / LABELS_NAME).is_file():
+    if out_dir.is_dir():
         return out_dir
     return None
 

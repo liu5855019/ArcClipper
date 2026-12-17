@@ -1,6 +1,7 @@
 # codes/ui/players_editor.py
 # 导出的 players 裁剪图编辑界面：逐张查看动作与可信度，可改动作归入对应文件夹或删除。
 # 只显示还留在数据集根目录的图片；已放进动作文件夹的图片下次不再显示。
+# labels.json 只用于辅助显示分类和置信度；没有时直接读取根目录图片。
 
 from __future__ import annotations
 
@@ -20,12 +21,28 @@ from PySide6.QtWidgets import (
 from codes.pipeline.export_dataset import (
     ACTION_ZH,
     ACTIONS,
+    IMAGE_SUFFIXES,
     delete_label,
     load_labels,
     move_label,
     save_labels,
 )
 from codes.ui.widgets import _ImageView
+
+
+def _record_from_filename(name: str) -> dict:
+    """labels.json 缺失时，根据导出文件名补一条待分类记录。"""
+    record: dict = {"file": name, "action": None, "action_conf": None}
+    parts = Path(name).stem.rsplit("_", 2)
+    if (
+        len(parts) == 3
+        and parts[1].isdigit()
+        and parts[2].startswith("p")
+        and parts[2][1:].isdigit()
+    ):
+        record["frame_index"] = int(parts[1])
+        record["pn"] = parts[2]
+    return record
 
 
 class PlayersEditorDialog(QDialog):
@@ -49,6 +66,18 @@ class PlayersEditorDialog(QDialog):
             if (self._export_dir / str(record.get("file") or "")).is_file()
         ]
         self._dirty = len(self._labels) != len(labels)
+        # labels.json 只是辅助信息：缺失或漏记时，直接扫描根目录下尚未归类的图片。
+        known = {str(record.get("file") or "") for record in self._labels}
+        try:
+            root_images = sorted(
+                path for path in self._export_dir.iterdir()
+                if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+            )
+        except OSError:
+            root_images = []
+        for path in root_images:
+            if path.name not in known:
+                self._labels.append(_record_from_filename(path.name))
         # 只有还在根目录的图片需要人工确认；已移入动作文件夹的下次不再显示。
         self._pending = [
             record for record in self._labels
