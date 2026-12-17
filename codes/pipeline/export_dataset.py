@@ -11,12 +11,17 @@ from collections.abc import Callable
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 # 与 classify_action 的 PAD_X_RATIO / PAD_Y_RATIO 保持一致；单独放这里避免界面线程导入 ultralytics。
 PAD_X_RATIO = 0.2
 PAD_Y_RATIO = 0.1
 JPEG_QUALITY = 95
 LABELS_NAME = "labels.json"
+# 去重时重复图的存放目录（相对数据集根目录），保留原文件方便反悔。
+DUPLICATES_DIR = "_duplicates"
+# 感知哈希汉明距离阈值：0 只去几乎相同的图，5 能去掉同一人连续帧的近似裁剪。
+DEDUPE_THRESHOLD = 5
 
 Progress = Callable[[int, int], None]
 
@@ -59,6 +64,90 @@ def dataset_counts(export_dir: str | Path) -> dict[str, int]:
             if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
         )
     return counts
+
+
+def _dhash(path: Path) -> bytes | None:
+    """64 位差值感知哈希；读不到图片时返回 None。"""
+    img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        return None
+    small = cv2.resize(img, (9, 8), interpolation=cv2.INTER_AREA)
+    diff = small[:, 1:] > small[:, :-1]
+    return np.packbits(diff.ravel()).tobytes()
+
+
+def _hamming(a: bytes, b: bytes) -> int:
+    return sum((x ^ y).bit_count() for x, y in zip(a, b))
+
+
+def find_duplicate_groups(
+    export_dir: str | Path,
+    action: str,
+    threshold: int = DEDUPE_THRESHOLD,
+    progress: Progress | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> list[list[str]]:
+    """找出指定分类里的近似重复图，只计算、不改动任何文件。
+
+    返回重复组列表，每组第一张是建议保留的代表（文件名最靠前），其余是相似图；
+    没有重复的图片不返回。
+    """
+    export_dir = Path(export_dir)
+    folder = export_dir / _safe_dir_name(action)
+    files = sorted(
+        path
+        for path in folder.iterdir()
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+    ) if folder.is_dir() else []
+    total = len(files)
+    entries: list[tuple[bytes, list[str]]] = []
+    for index, path in enumerate(files, start=1):
+        if cancelled is not None and cancelled():
+            break
+        digest = _dhash(path)
+        if digest is not None:
+            for other_digest, names in entries:
+                if _hamming(digest, other_digest) <= threshold:
+                    names.append(path.name)
+                    break
+            else:
+                entries.append((digest, [path.name]))
+        if progress is not None:
+            progress(index, total)
+    return [names for _, names in entries if len(names) > 1]
+
+
+def move_to_duplicates(
+    export_dir: str | Path,
+    action: str,
+    filenames: list[str],
+) -> int:
+    """把用户选中的图片移到 <数据集>/_duplicates/<分类>/，并同步 labels.json。"""
+    export_dir = Path(export_dir)
+    folder = export_dir / _safe_dir_name(action)
+    target_dir = export_dir / DUPLICATES_DIR / _safe_dir_name(action)
+    labels = load_labels(export_dir)
+    moved = 0
+    for name in filenames:
+        source = folder / name
+        if not source.is_file():
+            continue
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / name
+        index = 2
+        while target.exists():
+            target = target_dir / f"{source.stem}_{index}{source.suffix}"
+            index += 1
+        source.replace(target)
+        moved += 1
+        relative = f"{_safe_dir_name(action)}/{name}"
+        labels = [
+            record for record in labels
+            if str(record.get("file") or "") not in (relative, name)
+        ]
+    if moved:
+        save_labels(export_dir, labels)
+    return moved
 
 
 class _Cancelled(Exception):
