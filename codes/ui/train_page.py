@@ -1,6 +1,9 @@
 # codes/ui/train_page.py
-# 训练页：扫描 {输出目录}/datasets/*_dataset，勾选要合并的数据集，
-# 预览训练/验证划分并启动独立的训练子进程；只输出 best.pt，不自动替换 models/player_action.pt。
+# 训练页分两个标签页：
+# 1) 训练数据集：扫描 {输出目录}/datasets/*_dataset，指定哪些视频作为验证集，
+#    一次性生成持久化的 {输出目录}/training_data；生成后编辑器隐藏，只展示只读摘要；
+# 2) 训练参数与日志：设置训练参数、启动/取消训练、查看结果和详细日志。
+# 训练只输出 best.pt，不会自动替换 models/player_action.pt。
 
 from __future__ import annotations
 
@@ -26,8 +29,10 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -42,19 +47,18 @@ from codes.pipeline.train_action import (
     DEFAULT_IMGSZ,
     DEFAULT_LR0,
     DEFAULT_PATIENCE,
-    DEFAULT_VAL_RATIO,
     DEFAULT_WORKERS,
+    delete_prepared_dataset,
+    load_prepared_dataset,
+    new_prepare_dir,
     new_run_dir,
     plan_problem,
     plan_split,
+    prepared_dataset_dir,
     scan_datasets,
 )
 from codes.ui.common import STATUS_COLORS, _fmt_duration, _page_header
 from codes.ui.worker_client import PipelineProcess
-
-# 进度条大致分成两段：整理数据集快照占 5%，训练 epoch 占其余 95%。
-_BUILD_WEIGHT = 5
-_TRAIN_WEIGHT = 100 - _BUILD_WEIGHT
 
 
 def _format_counts(counts: dict | None) -> str:
@@ -73,10 +77,16 @@ class TrainPageMixin:
         self.train_worker = PipelineProcess(self)
         self.train_worker.event.connect(self._on_train_event)
         self.train_worker.finished.connect(self._on_train_finished)
+        self.train_worker.started.connect(self._update_train_actions)
 
         self._train_datasets: list[dict] = []
         self._train_plan: dict | None = None
+        self._train_scan_error = ""
+        self._prepared_meta: dict | None = None
         self._train_table_updating = False
+        self._train_job_kind: str | None = None
+        self._train_job_root: Path | None = None
+        self._prepare_result: dict | None = None
         self._train_active = False
         self._train_cancel_requested = False
         self._train_run_dir: Path | None = None
@@ -105,18 +115,35 @@ class TrainPageMixin:
 
         layout.addWidget(_page_header(
             "训练",
-            "合并 datasets 下已整理的动作数据集来训练动作分类模型；"
-            "训练只输出 best.pt，不会自动替换 models/player_action.pt。",
+            "先在『训练数据集』页把 datasets 下已整理的动作数据集整理一次并指定验证视频；"
+            "之后直接在『训练参数与日志』页训练。训练只输出 best.pt，"
+            "不会自动替换 models/player_action.pt。",
         ))
 
-        layout.addWidget(self._build_train_dataset_box(), 2)
-        layout.addLayout(self._build_train_bottom(), 3)
+        self.train_tabs = QTabWidget()
+        self.train_tabs.addTab(self._build_train_dataset_tab(), "训练数据集")
+        self.train_tabs.addTab(self._build_train_params_tab(), "训练参数与日志")
+        layout.addWidget(self.train_tabs, 1)
 
         self._refresh_train_datasets()
         return page
 
-    def _build_train_dataset_box(self) -> QGroupBox:
-        box = QGroupBox("训练数据集")
+    def _build_train_dataset_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(8)
+
+        self.train_dataset_stack = QStackedWidget()
+        self.train_editor_widget = self._build_train_dataset_editor()
+        self.train_prepared_widget = self._build_train_prepared_summary()
+        self.train_dataset_stack.addWidget(self.train_editor_widget)
+        self.train_dataset_stack.addWidget(self.train_prepared_widget)
+        layout.addWidget(self.train_dataset_stack, 1)
+        return tab
+
+    def _build_train_dataset_editor(self) -> QWidget:
+        box = QGroupBox("选择验证视频")
         layout = QVBoxLayout(box)
 
         top = QHBoxLayout()
@@ -128,11 +155,12 @@ class TrainPageMixin:
         )
         self.train_dir_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         top.addWidget(self.train_dir_label, 1)
-        self.train_select_all_btn = QPushButton("全选可用")
-        self.train_select_all_btn.clicked.connect(self._select_all_train_datasets)
+        self.train_select_all_btn = QPushButton("全选验证")
+        self.train_select_all_btn.setToolTip("把所有可训练视频都勾选为验证视频（还需至少取消一个作为训练视频）。")
+        self.train_select_all_btn.clicked.connect(self._select_all_validation)
         top.addWidget(self.train_select_all_btn)
-        self.train_clear_btn = QPushButton("清空选择")
-        self.train_clear_btn.clicked.connect(self._clear_train_selection)
+        self.train_clear_btn = QPushButton("清空验证")
+        self.train_clear_btn.clicked.connect(self._clear_validation_selection)
         top.addWidget(self.train_clear_btn)
         self.train_refresh_btn = QPushButton("刷新列表")
         self.train_refresh_btn.clicked.connect(self._refresh_train_datasets)
@@ -140,7 +168,7 @@ class TrainPageMixin:
         layout.addLayout(top)
 
         self.train_table = QTableWidget(0, 5)
-        self.train_table.setHorizontalHeaderLabels(["选择", "数据集", "图片", "类别分布", "状态"])
+        self.train_table.setHorizontalHeaderLabels(["验证", "数据集", "图片", "类别分布", "状态"])
         self.train_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.train_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.train_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -148,16 +176,19 @@ class TrainPageMixin:
         self.train_table.verticalHeader().setDefaultSectionSize(28)
         self.train_table.setAlternatingRowColors(True)
         self.train_table.setShowGrid(False)
-        self.train_table.setMinimumHeight(150)
+        self.train_table.setMinimumHeight(180)
         header = self.train_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.train_table.setColumnWidth(0, 44)
+        self.train_table.setColumnWidth(0, 50)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
         self.train_table.setColumnWidth(3, 420)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        header.setToolTip("拖动表头分隔线可以调整「类别分布」列的宽度。")
+        header.setToolTip(
+            "勾选「验证」列的视频整体作为验证集，其余可训练视频进入训练集；"
+            "拖动表头分隔线可以调整「类别分布」列的宽度。"
+        )
         self.train_table.itemChanged.connect(self._on_train_item_changed)
         layout.addWidget(self.train_table, 1)
 
@@ -169,7 +200,88 @@ class TrainPageMixin:
         self.train_preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.train_preview.setStyleSheet("color:#57606a;")
         layout.addWidget(self.train_preview)
+
+        bottom = QHBoxLayout()
+        note = QLabel(
+            "所有可训练的视频数据集都会合并进整理结果：勾选「验证」的视频进入验证集，"
+            "其余进入训练集；只有一个可训练视频时按类别自动划分验证集。"
+        )
+        note.setStyleSheet("color:#8c959f; font-size:11px;")
+        note.setWordWrap(True)
+        note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        bottom.addWidget(note, 1)
+        self.train_build_btn = QPushButton("生成训练数据集")
+        self.train_build_btn.setMinimumHeight(34)
+        self.train_build_btn.clicked.connect(self._start_prepare_dataset)
+        bottom.addWidget(self.train_build_btn)
+        layout.addLayout(bottom)
         return box
+
+    def _build_train_prepared_summary(self) -> QWidget:
+        box = QGroupBox("训练数据集（已整理）")
+        layout = QVBoxLayout(box)
+
+        top = QHBoxLayout()
+        self.train_prepared_dir_label = QLabel("")
+        self.train_prepared_dir_label.setStyleSheet("color:#6e7781;")
+        self.train_prepared_dir_label.setWordWrap(True)
+        self.train_prepared_dir_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.train_prepared_dir_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        top.addWidget(self.train_prepared_dir_label, 1)
+        self.train_open_dataset_btn = QPushButton("打开数据集目录")
+        self.train_open_dataset_btn.clicked.connect(self._open_train_dataset_dir)
+        top.addWidget(self.train_open_dataset_btn)
+        layout.addLayout(top)
+
+        self.train_prepared_summary = QLabel("")
+        self.train_prepared_summary.setWordWrap(True)
+        self.train_prepared_summary.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.train_prepared_summary.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.train_prepared_summary.setStyleSheet("color:#57606a;")
+        layout.addWidget(self.train_prepared_summary, 1)
+
+        bottom = QHBoxLayout()
+        note = QLabel(
+            "已整理的训练数据集会持久保存，后续训练直接复用，不再重复整理。"
+            "加入新导出的数据集或更改验证视频时，可重新整理（只删除整理结果，不影响 datasets 里的源图片）。"
+        )
+        note.setStyleSheet("color:#8c959f; font-size:11px;")
+        note.setWordWrap(True)
+        note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        bottom.addWidget(note, 1)
+        self.train_reset_dataset_btn = QPushButton("重新整理数据集…")
+        self.train_reset_dataset_btn.clicked.connect(self._reset_train_dataset)
+        bottom.addWidget(self.train_reset_dataset_btn)
+        layout.addLayout(bottom)
+        return box
+
+    def _build_train_params_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(8)
+
+        self.train_prepared_hint = QLabel("")
+        self.train_prepared_hint.setWordWrap(True)
+        self.train_prepared_hint.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.train_prepared_hint.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.train_prepared_hint.setStyleSheet("color:#9a6700;")
+        layout.addWidget(self.train_prepared_hint)
+
+        layout.addLayout(self._build_train_bottom(), 1)
+        return tab
 
     def _build_train_bottom(self) -> QHBoxLayout:
         bottom = QHBoxLayout()
@@ -184,7 +296,7 @@ class TrainPageMixin:
         self.train_start_btn.setMinimumHeight(36)
         self.train_start_btn.clicked.connect(self._start_training)
         actions.addWidget(self.train_start_btn)
-        self.train_cancel_btn = QPushButton("取消训练")
+        self.train_cancel_btn = QPushButton("取消")
         self.train_cancel_btn.clicked.connect(self._cancel_training)
         self.train_cancel_btn.setEnabled(False)
         actions.addWidget(self.train_cancel_btn)
@@ -242,25 +354,6 @@ class TrainPageMixin:
         self.train_cos_lr.setChecked(DEFAULT_COS_LR)
         self.train_cos_lr.setToolTip("开启余弦学习率衰减，让后期训练更稳定。")
 
-        self.train_val_ratio = QDoubleSpinBox()
-        self.train_val_ratio.setDecimals(2)
-        self.train_val_ratio.setRange(0.01, 0.90)
-        self.train_val_ratio.setSingleStep(0.05)
-        self.train_val_ratio.setValue(DEFAULT_VAL_RATIO)
-        self.train_val_ratio.setKeyboardTracking(False)
-        self.train_val_ratio.setToolTip(
-            "验证集比例，默认 0.20（20%）；多个数据集按视频划分，"
-            "只选一个数据集时按类别随机划分。"
-        )
-        self.train_val_ratio.valueChanged.connect(self._update_train_preview)
-
-        self.train_seed = QSpinBox()
-        self.train_seed.setRange(0, 999999)
-        self.train_seed.setValue(0)
-        self.train_seed.setKeyboardTracking(False)
-        self.train_seed.setToolTip("随机划分与训练种子。")
-        self.train_seed.valueChanged.connect(self._update_train_preview)
-
         self.train_device = QComboBox()
         self.train_device.addItem("自动（GPU 优先）", "auto")
         self.train_device.addItem("CPU", "cpu")
@@ -274,10 +367,8 @@ class TrainPageMixin:
             ("学习率 lr0", self.train_lr0, 1, 1),
             ("早停耐心", self.train_patience, 2, 0),
             ("工作线程", self.train_workers, 2, 1),
-            ("验证比例", self.train_val_ratio, 3, 0),
-            ("随机种子", self.train_seed, 3, 1),
-            ("设备", self.train_device, 4, 0),
-            ("余弦学习率", self.train_cos_lr, 4, 1),
+            ("设备", self.train_device, 3, 0),
+            ("余弦学习率", self.train_cos_lr, 3, 1),
         ]
         for label_text, widget, row, col in fields:
             grid.addWidget(QLabel(label_text), row, col * 2)
@@ -285,7 +376,7 @@ class TrainPageMixin:
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
 
-        grid.addWidget(QLabel("基础模型"), 5, 0)
+        grid.addWidget(QLabel("基础模型"), 4, 0)
         self.train_model_label = QLabel(str(default_train_base_model()))
         self.train_model_label.setWordWrap(True)
         self.train_model_label.setSizePolicy(
@@ -300,7 +391,7 @@ class TrainPageMixin:
             "固定使用 yolo26n-cls.pt 作为训练起点；训练结果只输出到训练目录，"
             "不会覆盖 models/player_action.pt。"
         )
-        grid.addWidget(self.train_model_label, 5, 1, 1, 3)
+        grid.addWidget(self.train_model_label, 4, 1, 1, 3)
 
         note = QLabel(
             "基础模型固定为 yolo26n-cls.pt，不可修改；训练只输出 best.pt。"
@@ -314,7 +405,7 @@ class TrainPageMixin:
             "shear 1，erasing 0，perspective 0，fliplr 0.5，flipud 0，"
             "hsv_h 0.015，hsv_s 0.7，hsv_v 0.4"
         )
-        grid.addWidget(note, 6, 0, 1, 4)
+        grid.addWidget(note, 5, 0, 1, 4)
         return box
 
     def _build_train_result_box(self) -> QGroupBox:
@@ -358,12 +449,12 @@ class TrainPageMixin:
         self.train_log = QPlainTextEdit()
         self.train_log.setReadOnly(True)
         self.train_log.setFont(QFont("Consolas", 9))
-        self.train_log.setPlaceholderText("开始训练后，日志会写入训练目录并显示在这里。")
+        self.train_log.setPlaceholderText("整理训练数据集或开始训练后，日志会写入对应目录并显示在这里。")
         layout.addWidget(self.train_log, 1)
         return box
 
     # ==================================================================
-    # 数据集列表与划分预览
+    # 数据集列表与验证视频选择
     # ==================================================================
     def _train_root_dir(self) -> Path:
         root = Path(self._out_root()).expanduser()
@@ -372,7 +463,10 @@ class TrainPageMixin:
         except OSError:
             return root
 
-    def _selected_train_paths(self) -> set[str]:
+    def _usable_train_datasets(self) -> list[dict]:
+        return [dataset for dataset in self._train_datasets if dataset.get("usable")]
+
+    def _selected_validation_paths(self) -> set[str]:
         if not hasattr(self, "train_table"):
             return set()
         selected: set[str] = set()
@@ -389,28 +483,21 @@ class TrainPageMixin:
                 selected.add(str(path))
         return selected
 
-    def _selected_train_datasets(self) -> list[dict]:
-        selected = self._selected_train_paths()
-        return [
-            dataset
-            for dataset in self._train_datasets
-            if dataset.get("usable") and str(dataset.get("path")) in selected
-        ]
-
     def _refresh_train_datasets(self) -> None:
         if not hasattr(self, "train_table"):
             return
-        previous = self._selected_train_paths()
+        previous = self._selected_validation_paths()
         root = self._train_root_dir()
         datasets_dir = root / "datasets"
         self.train_dir_label.setText(f"数据集目录：{datasets_dir}")
+        self._train_scan_error = ""
         try:
             datasets = scan_datasets(root)
         except OSError as exc:
             datasets = []
-            self.train_preview.setText(f"扫描数据集失败：{exc}")
-            self.train_preview.setStyleSheet("color:#cf222e;")
+            self._train_scan_error = str(exc)
         self._train_datasets = datasets
+        usable_count = sum(1 for dataset in datasets if dataset.get("usable"))
 
         self._train_table_updating = True
         self.train_table.blockSignals(True)
@@ -428,17 +515,25 @@ class TrainPageMixin:
 
                 check = QTableWidgetItem()
                 check.setData(Qt.ItemDataRole.UserRole, path)
-                check.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-                check.setCheckState(
-                    Qt.CheckState.Checked
-                    if usable and path in previous
-                    else Qt.CheckState.Unchecked
-                )
-                if usable:
-                    check.setToolTip("勾选后参与本次训练合并。")
+                if usable and usable_count > 1:
+                    check.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                    check.setCheckState(
+                        Qt.CheckState.Checked
+                        if path in previous
+                        else Qt.CheckState.Unchecked
+                    )
+                    check.setToolTip(
+                        "勾选后这个视频的数据进入验证集；不勾选则进入训练集。"
+                    )
                 else:
                     check.setFlags(Qt.ItemFlag.ItemIsUserCheckable)
-                    check.setToolTip(f"不可用：{dataset.get('reason') or '无法训练'}")
+                    check.setCheckState(Qt.CheckState.Unchecked)
+                    if usable:
+                        check.setToolTip(
+                            "只有一个可训练数据集，无法按视频留出验证集，将按类别自动划分。"
+                        )
+                    else:
+                        check.setToolTip(f"不可用：{dataset.get('reason') or '无法训练'}")
                 self.train_table.setItem(row, 0, check)
 
                 name_item = QTableWidgetItem(str(dataset.get("name") or Path(path).name))
@@ -475,6 +570,8 @@ class TrainPageMixin:
             self.train_table.blockSignals(False)
             self._train_table_updating = False
 
+        self._prepared_meta = load_prepared_dataset(root)
+        self._update_train_prepared_view()
         self._update_train_preview()
 
     def _on_train_item_changed(self, item: QTableWidgetItem) -> None:
@@ -482,14 +579,17 @@ class TrainPageMixin:
             return
         self._update_train_preview()
 
-    def _select_all_train_datasets(self) -> None:
-        self._set_all_train_checks(True)
+    def _select_all_validation(self) -> None:
+        self._set_all_validation_checks(True)
 
-    def _clear_train_selection(self) -> None:
-        self._set_all_train_checks(False)
+    def _clear_validation_selection(self) -> None:
+        self._set_all_validation_checks(False)
 
-    def _set_all_train_checks(self, checked: bool) -> None:
+    def _set_all_validation_checks(self, checked: bool) -> None:
         if self.is_training_running():
+            return
+        usable = self._usable_train_datasets()
+        if len(usable) <= 1:
             return
         self._train_table_updating = True
         self.train_table.blockSignals(True)
@@ -512,6 +612,13 @@ class TrainPageMixin:
     def _update_train_preview(self, *_args) -> None:
         if not hasattr(self, "train_preview"):
             return
+        if self._train_scan_error:
+            self._train_plan = None
+            self.train_preview.setText(f"扫描数据集失败：{self._train_scan_error}")
+            self.train_preview.setStyleSheet("color:#cf222e;")
+            self._update_train_actions()
+            return
+        usable = self._usable_train_datasets()
         if not self._train_datasets:
             self._train_plan = None
             self.train_preview.setText(
@@ -521,24 +628,21 @@ class TrainPageMixin:
             self.train_preview.setStyleSheet("color:#6e7781;")
             self._update_train_actions()
             return
-
-        selected = self._selected_train_datasets()
-        if not selected:
+        if not usable:
             self._train_plan = None
-            self.train_preview.setText(
-                "未选择数据集：勾选上方可用的数据集后会预览训练/验证划分；"
-                "根目录未整理图片、todo 和 _duplicates 不计入。"
+            reasons = "；".join(
+                f"{dataset.get('name')}：{dataset.get('reason')}"
+                for dataset in self._train_datasets
             )
-            self.train_preview.setStyleSheet("color:#6e7781;")
+            self.train_preview.setText(
+                "没有可训练的数据集（至少需要 2 个类别且每类 ≥ 2 张图片）：\n" + reasons
+            )
+            self.train_preview.setStyleSheet("color:#cf222e;")
             self._update_train_actions()
             return
 
         try:
-            plan = plan_split(
-                selected,
-                val_ratio=float(self.train_val_ratio.value()),
-                seed=int(self.train_seed.value()),
-            )
+            plan = plan_split(usable, validation_paths=self._selected_validation_paths())
         except Exception as exc:  # noqa: BLE001 - 预览不应让界面崩掉
             self._train_plan = None
             self.train_preview.setText(f"划分预览失败：{exc}")
@@ -547,35 +651,119 @@ class TrainPageMixin:
             return
 
         self._train_plan = plan
+        dataset_info = plan.get("dataset_info") or []
         counts = plan.get("counts") or {}
         train_counts = counts.get("train") or {}
         val_counts = counts.get("val") or {}
         train_total = sum(int(value or 0) for value in train_counts.values())
         val_total = sum(int(value or 0) for value in val_counts.values())
         total = train_total + val_total
-        mode_text = (
-            "按视频划分" if plan.get("mode") == "video" else "只有一个数据集，按类别随机划分"
+        lines: list[str] = []
+        if plan.get("mode") == "random":
+            name = dataset_info[0]["name"] if dataset_info else usable[0]["name"]
+            lines.append(
+                f"划分方式：只有 1 个可训练视频（{name}），按类别自动划分验证集"
+            )
+        else:
+            val_names = [
+                str(item.get("name") or "")
+                for item in dataset_info
+                if item.get("role") == "val"
+            ]
+            train_names = [
+                str(item.get("name") or "")
+                for item in dataset_info
+                if item.get("role") == "train"
+            ]
+            lines.append(
+                "验证视频：" + ("、".join(val_names) if val_names else "未选择（请勾选至少一个视频）")
+            )
+            if train_names:
+                lines.append("训练视频：" + "、".join(train_names))
+        lines.append(
+            f"共 {len(dataset_info)} 个数据集 · {total} 张"
+            f"（训练 {train_total} / 验证 {val_total}）"
         )
-        lines = [
-            (
-                f"划分方式：{mode_text} · 验证比例 {float(plan.get('val_ratio', 0)):.0%}"
-                f" · 随机种子 {plan.get('seed', 0)}"
-            ),
-            (
-                f"已选 {len(selected)} 个数据集 · 共 {total} 张"
-                f"（训练 {train_total} / 验证 {val_total}）"
-            ),
-            f"训练集：{_format_counts(train_counts)}",
-            f"验证集：{_format_counts(val_counts)}",
-        ]
+        lines.append(f"训练集：{_format_counts(train_counts)}")
+        lines.append(f"验证集：{_format_counts(val_counts)}")
         for warning in plan.get("warnings") or []:
             lines.append(f"提示：{warning}")
         problem = plan_problem(plan)
         if problem:
-            lines.append(f"无法训练：{problem}")
+            lines.append(f"无法生成：{problem}")
         self.train_preview.setText("\n".join(lines))
-        self.train_preview.setStyleSheet("color:#cf222e;" if problem else "color:#57606a;")
+        self.train_preview.setStyleSheet(
+            "color:#cf222e;" if problem else "color:#57606a;"
+        )
         self._update_train_actions()
+
+    def _update_train_prepared_view(self) -> None:
+        if not hasattr(self, "train_dataset_stack"):
+            return
+        meta = self._prepared_meta
+        if meta:
+            self.train_dataset_stack.setCurrentWidget(self.train_prepared_widget)
+            dataset_dir = str(meta.get("dataset_dir") or prepared_dataset_dir(self._train_root_dir()))
+            self.train_prepared_dir_label.setText(f"训练数据集目录：{dataset_dir}")
+            lines: list[str] = []
+            if meta.get("created_at"):
+                lines.append(f"整理时间：{meta['created_at']}")
+            datasets = meta.get("datasets") or []
+            if meta.get("mode") == "random":
+                names = [
+                    str(item.get("name") or "")
+                    for item in datasets
+                    if item.get("name")
+                ]
+                lines.append(
+                    "验证集划分：只有 1 个视频数据集"
+                    + (f"（{'、'.join(names)}）" if names else "")
+                    + "，按类别自动划分"
+                )
+            else:
+                val_names = [
+                    str(item.get("name") or "")
+                    for item in datasets
+                    if item.get("role") == "val" and item.get("name")
+                ]
+                train_names = [
+                    str(item.get("name") or "")
+                    for item in datasets
+                    if item.get("role") == "train" and item.get("name")
+                ]
+                lines.append("验证视频：" + ("、".join(val_names) if val_names else "无"))
+                lines.append("训练视频：" + ("、".join(train_names) if train_names else "无"))
+            train_counts = meta.get("train") or {}
+            val_counts = meta.get("val") or {}
+            train_total = sum(int(value or 0) for value in train_counts.values())
+            val_total = sum(int(value or 0) for value in val_counts.values())
+            lines.append(f"训练集 {train_total} 张：{_format_counts(train_counts)}")
+            lines.append(f"验证集 {val_total} 张：{_format_counts(val_counts)}")
+            if meta.get("warnings"):
+                lines.append("提示：" + "；".join(str(item) for item in meta["warnings"]))
+            self.train_prepared_summary.setText("\n".join(lines))
+        else:
+            self.train_dataset_stack.setCurrentWidget(self.train_editor_widget)
+            self.train_prepared_dir_label.clear()
+            self.train_prepared_summary.clear()
+
+        if hasattr(self, "train_prepared_hint"):
+            if meta:
+                train_total = sum(int(value or 0) for value in (meta.get("train") or {}).values())
+                val_total = sum(int(value or 0) for value in (meta.get("val") or {}).values())
+                dataset_dir = str(
+                    meta.get("dataset_dir") or prepared_dataset_dir(self._train_root_dir())
+                )
+                self.train_prepared_hint.setText(
+                    f"已整理训练数据集：{dataset_dir} · 训练 {train_total} 张 / 验证 {val_total} 张。"
+                    "训练会直接复用这份数据，不再重复整理。"
+                )
+                self.train_prepared_hint.setStyleSheet("color:#1a7f37;")
+            else:
+                self.train_prepared_hint.setText(
+                    "还没有整理训练数据集。请先切换到『训练数据集』页生成，之后才能开始训练。"
+                )
+                self.train_prepared_hint.setStyleSheet("color:#9a6700;")
 
     # ==================================================================
     # 按钮状态 / 运行状态
@@ -591,31 +779,55 @@ class TrainPageMixin:
             return
         running = self.is_training_running()
         pipeline = self.worker.is_running()
-        selected = self._selected_train_datasets()
+        prepared = self._prepared_meta is not None
+        usable = self._usable_train_datasets()
         problem = plan_problem(self._train_plan) if self._train_plan else None
-        plan_ok = bool(self._train_plan) and problem is None and bool(selected)
+        plan_ok = bool(self._train_plan) and problem is None
 
-        self.train_start_btn.setEnabled(not running and not pipeline and plan_ok)
+        # 整理训练数据集
+        build_ok = bool(usable) and plan_ok and not prepared
+        self.train_build_btn.setEnabled(not running and not pipeline and build_ok)
         if running:
-            start_tip = "训练正在进行。"
+            build_tip = (
+                "正在整理训练数据集。" if self._train_job_kind == "prepare" else "训练正在进行。"
+            )
+        elif prepared:
+            build_tip = "训练数据集已整理，无需重复生成；如需修改请先重新整理数据集。"
+        elif pipeline:
+            build_tip = "还有任务在处理，等任务完成或取消后才能生成训练数据集。"
+        elif not self._train_datasets:
+            build_tip = "没有找到数据集。"
+        elif not usable:
+            build_tip = "没有可训练的数据集。"
+        elif not plan_ok:
+            build_tip = problem or "请先完成验证视频选择。"
+        else:
+            build_tip = ""
+        self.train_build_btn.setToolTip(build_tip)
+
+        # 开始训练
+        self.train_start_btn.setEnabled(not running and not pipeline and prepared)
+        if running:
+            start_tip = (
+                "正在整理训练数据集。" if self._train_job_kind == "prepare" else "训练正在进行。"
+            )
         elif pipeline:
             start_tip = "还有任务在处理，等任务完成或取消后才能开始训练。"
-        elif not self._train_datasets:
-            start_tip = "没有找到可训练的数据集。"
-        elif not selected:
-            start_tip = "先勾选要参与训练的数据集。"
-        elif problem:
-            start_tip = problem
+        elif not prepared:
+            start_tip = "请先在『训练数据集』页生成训练数据集。"
         else:
             start_tip = ""
         self.train_start_btn.setToolTip(start_tip)
 
-        self.train_cancel_btn.setEnabled(running and not self._train_cancel_requested)
+        self.train_cancel_btn.setEnabled(
+            running and self.train_worker.is_running() and not self._train_cancel_requested
+        )
         enabled = not running
         self.train_refresh_btn.setEnabled(enabled)
-        self.train_select_all_btn.setEnabled(enabled)
-        self.train_clear_btn.setEnabled(enabled)
-        self.train_table.setEnabled(enabled)
+        can_pick = enabled and len(usable) > 1 and not prepared
+        self.train_select_all_btn.setEnabled(can_pick)
+        self.train_clear_btn.setEnabled(can_pick)
+        self.train_table.setEnabled(enabled and not prepared)
         for widget in (
             self.train_epochs,
             self.train_imgsz,
@@ -624,11 +836,14 @@ class TrainPageMixin:
             self.train_patience,
             self.train_workers,
             self.train_cos_lr,
-            self.train_val_ratio,
-            self.train_seed,
             self.train_device,
         ):
             widget.setEnabled(enabled)
+
+        self.train_open_dataset_btn.setEnabled(
+            prepared and prepared_dataset_dir(self._train_root_dir()).is_dir()
+        )
+        self.train_reset_dataset_btn.setEnabled(enabled and prepared)
 
         self.train_open_dir_btn.setEnabled(
             bool(self._train_run_dir and Path(self._train_run_dir).is_dir())
@@ -638,7 +853,7 @@ class TrainPageMixin:
         )
 
     def _set_train_progress(self, value: int) -> None:
-        """训练有独立的进度状态，不能写法到当前任务的 task.json。"""
+        """训练有独立的进度状态，不能写到当前任务的 task.json。"""
         value = max(0, min(int(value), 100))
         self._train_progress_value = value
         self.progress.setRange(0, 100)
@@ -650,7 +865,154 @@ class TrainPageMixin:
         self._set_footer_status(text, color)
 
     # ==================================================================
-    # 启动 / 取消
+    # 生成训练数据集 / 重新整理
+    # ==================================================================
+    def _start_prepare_dataset(self) -> None:
+        if self.is_training_running():
+            return
+        if self._prepared_meta is not None:
+            QMessageBox.information(
+                self, "训练数据集已整理", "训练数据集已经整理完成，无需重复生成。"
+            )
+            return
+        if self.worker.is_running():
+            QMessageBox.information(
+                self, "还有任务在处理", "等任务完成或取消后再整理训练数据集。"
+            )
+            return
+
+        usable = self._usable_train_datasets()
+        if not usable:
+            QMessageBox.information(self, "没有可用数据集", "没有找到可训练的数据集。")
+            return
+
+        plan = plan_split(usable, validation_paths=self._selected_validation_paths())
+        problem = plan_problem(plan)
+        if problem:
+            QMessageBox.warning(self, "无法生成训练数据集", problem)
+            return
+
+        root = self._train_root_dir()
+        build_dir = new_prepare_dir(root)
+        try:
+            build_dir = build_dir.resolve()
+            build_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "无法创建整理目录", f"{build_dir}\n\n{exc}"
+            )
+            return
+
+        events_path = build_dir / "events.jsonl"
+        log_path = build_dir / "prepare.log"
+        job_path = build_dir / "job.json"
+        job = {
+            "output_root": str(root),
+            "validation_videos": [
+                str(Path(path).resolve()) for path in (plan.get("validation_videos") or [])
+            ],
+            "events": str(events_path),
+            "log": str(log_path),
+        }
+        try:
+            events_path.unlink(missing_ok=True)
+            job_path.write_text(
+                json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "无法写入整理配置", f"{job_path}\n\n{exc}"
+            )
+            return
+
+        self._train_plan = plan
+        self._train_job_kind = "prepare"
+        self._train_job_root = root
+        self._prepare_result = None
+        self._train_run_dir = None
+        self._train_log_path = log_path
+        self._train_best = None
+        self._train_result = None
+        self._train_error = None
+        self._train_error_traceback = ""
+        self._train_cancel_requested = False
+        self._train_epoch_current = 0
+        self._train_epoch_total = 0
+        self._train_epoch_mark = None
+        self._train_build_mark = None
+        self._train_started_at = time.monotonic()
+        self._train_active = True
+
+        self.train_log_path_label.setText(f"日志：{log_path}")
+        self.train_log.clear()
+        self._set_train_progress(0)
+        self._set_train_footer(
+            "整理训练数据集中 · 准备启动…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
+        )
+        self._update_train_actions()
+        self._update_actions()
+
+        try:
+            self.train_worker.start(
+                job_path=job_path,
+                events_path=events_path,
+                bootstrap_path=build_dir / "bootstrap.log",
+                cwd=build_dir,
+                mode="prepare",
+            )
+        except OSError as exc:
+            self._train_active = False
+            self._train_error = f"无法启动整理进程：{exc}"
+            self._set_train_footer(
+                "整理训练数据集失败", STATUS_COLORS.get(task_store.STATUS_FAILED)
+            )
+            self._update_train_actions()
+            self._update_actions()
+            QMessageBox.warning(self, "无法生成训练数据集", self._train_error)
+
+    def _reset_train_dataset(self) -> None:
+        if self.is_training_running():
+            QMessageBox.information(
+                self, "正在训练", "等训练或整理结束、取消后再重新整理训练数据集。"
+            )
+            return
+        root = self._train_root_dir()
+        if self._prepared_meta is None and not prepared_dataset_dir(root).exists():
+            self._refresh_train_datasets()
+            return
+        answer = QMessageBox.question(
+            self,
+            "重新整理训练数据集",
+            "将删除已整理的训练数据集（不会删除 datasets 目录里的源图片），"
+            "之后需要重新选择验证视频并生成。\n\n确定重新整理吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            delete_prepared_dataset(root)
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                "无法删除训练数据集",
+                f"{prepared_dataset_dir(root)}\n\n{exc}",
+            )
+            return
+        self._prepared_meta = None
+        self._train_plan = None
+        self._set_train_footer("已清除训练数据集，请重新整理", None)
+        self._refresh_train_datasets()
+
+    def _open_train_dataset_dir(self) -> None:
+        path = prepared_dataset_dir(self._train_root_dir())
+        if not path.is_dir():
+            QMessageBox.information(self, "还没有训练数据集", "还没有可打开的训练数据集目录。")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    # ==================================================================
+    # 启动 / 取消训练
     # ==================================================================
     def _start_training(self) -> None:
         if self.is_training_running():
@@ -661,19 +1023,23 @@ class TrainPageMixin:
             )
             return
 
-        selected = self._selected_train_datasets()
-        if not selected:
-            QMessageBox.information(self, "没有选择数据集", "先勾选至少一个可训练的数据集。")
+        root = self._train_root_dir()
+        meta = self._prepared_meta
+        if meta is None:
+            QMessageBox.information(
+                self,
+                "还没有训练数据集",
+                "请先在『训练数据集』页生成训练数据集。",
+            )
             return
-
-        plan = plan_split(
-            selected,
-            val_ratio=float(self.train_val_ratio.value()),
-            seed=int(self.train_seed.value()),
-        )
-        problem = plan_problem(plan)
-        if problem:
-            QMessageBox.warning(self, "无法开始训练", problem)
+        dataset_dir = prepared_dataset_dir(root)
+        if not dataset_dir.is_dir() or load_prepared_dataset(root) is None:
+            self._refresh_train_datasets()
+            QMessageBox.warning(
+                self,
+                "训练数据集不可用",
+                f"训练数据集不存在或不完整：\n{dataset_dir}\n请重新整理训练数据集。",
+            )
             return
 
         model_path = default_train_base_model()
@@ -681,7 +1047,7 @@ class TrainPageMixin:
             QMessageBox.warning(self, "缺少基础模型", f"找不到基础模型：\n{model_path}")
             return
 
-        run_dir = new_run_dir(self._train_root_dir())
+        run_dir = new_run_dir(root)
         try:
             run_dir = run_dir.resolve()
             run_dir.mkdir(parents=True, exist_ok=True)
@@ -693,7 +1059,8 @@ class TrainPageMixin:
         log_path = run_dir / "train.log"
         job_path = run_dir / "job.json"
         job = {
-            "datasets": [str(Path(dataset["path"]).resolve()) for dataset in selected],
+            "dataset_dir": str(dataset_dir),
+            "output_root": str(root),
             "run_dir": str(run_dir),
             "events": str(events_path),
             "log": str(log_path),
@@ -706,8 +1073,6 @@ class TrainPageMixin:
             "workers": int(self.train_workers.value()),
             "cos_lr": bool(self.train_cos_lr.isChecked()),
             "device": str(self.train_device.currentData()),
-            "val_ratio": float(self.train_val_ratio.value()),
-            "seed": int(self.train_seed.value()),
         }
         try:
             events_path.unlink(missing_ok=True)
@@ -718,7 +1083,8 @@ class TrainPageMixin:
             QMessageBox.warning(self, "无法写入训练配置", f"{job_path}\n\n{exc}")
             return
 
-        self._train_plan = plan
+        self._train_job_kind = "train"
+        self._prepare_result = None
         self._train_run_dir = run_dir
         self._train_log_path = log_path
         self._train_best = None
@@ -767,29 +1133,49 @@ class TrainPageMixin:
     def _cancel_training(self) -> None:
         if not self.is_training_running() or not self.train_worker.is_running():
             return
+        if self._train_cancel_requested:
+            return
         self._train_cancel_requested = True
-        self._set_train_footer(
-            "训练中 · 正在取消…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
-        )
+        if self._train_job_kind == "prepare":
+            self._set_train_footer(
+                "整理训练数据集 · 正在取消…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
+            )
+        else:
+            self._set_train_footer(
+                "训练中 · 正在取消…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
+            )
         self._update_train_actions()
         self.train_worker.cancel()
 
     # ==================================================================
-    # 训练子进程事件
+    # 子进程事件
     # ==================================================================
     def _on_train_event(self, event: dict) -> None:
         kind = event.get("type")
+        job_kind = self._train_job_kind
         if kind == "run_start":
-            self._train_build_mark = (time.monotonic(), 0)
-            self._train_epoch_current = 0
-            self._train_epoch_mark = None
-            self._train_epoch_total = int(
-                event.get("epochs") or self._train_epoch_total or DEFAULT_EPOCHS
-            )
-            self._set_train_progress(0)
-            self._set_train_footer(
-                "训练中 · 正在整理数据集快照", STATUS_COLORS.get(task_store.STATUS_RUNNING)
-            )
+            if job_kind == "prepare" or event.get("kind") == "prepare":
+                self._train_job_kind = "prepare"
+                self._train_build_mark = None
+                self._train_epoch_current = 0
+                self._train_epoch_total = 0
+                self._train_epoch_mark = None
+                self._set_train_progress(0)
+                self._set_train_footer(
+                    "整理训练数据集中 · 准备中…",
+                    STATUS_COLORS.get(task_store.STATUS_RUNNING),
+                )
+            else:
+                self._train_job_kind = "train"
+                self._train_epoch_current = 0
+                self._train_epoch_mark = None
+                self._train_epoch_total = int(
+                    event.get("epochs") or self._train_epoch_total or DEFAULT_EPOCHS
+                )
+                self._set_train_progress(0)
+                self._set_train_footer(
+                    "训练中 · 准备训练…", STATUS_COLORS.get(task_store.STATUS_RUNNING)
+                )
         elif kind == "progress":
             self._on_train_progress_event(event)
         elif kind == "epoch":
@@ -800,11 +1186,15 @@ class TrainPageMixin:
         elif kind == "log":
             self._refresh_train_log_view()
         elif kind == "result":
-            self._train_result = event
-            best = str(event.get("best") or "")
-            self._train_best = Path(best) if best else None
-            self._show_train_result(event)
-            self._update_train_actions()
+            if job_kind == "prepare" or event.get("kind") == "prepare":
+                self._prepare_result = event
+                self._refresh_train_log_view()
+            else:
+                self._train_result = event
+                best = str(event.get("best") or "")
+                self._train_best = Path(best) if best else None
+                self._show_train_result(event)
+                self._update_train_actions()
         elif kind == "error":
             self._train_error = str(event.get("message") or "未知错误")
             self._train_error_traceback = str(event.get("traceback") or "")
@@ -818,7 +1208,7 @@ class TrainPageMixin:
         total = int(event.get("total") or 0)
         if total <= 0:
             return
-        if key == "build":
+        if key == "build" or self._train_job_kind == "prepare":
             now = time.monotonic()
             mark = self._train_build_mark
             eta_text = ""
@@ -832,13 +1222,10 @@ class TrainPageMixin:
                     remaining = (total - current) * (elapsed / done)
                     eta_text = f" · 剩余约 {_fmt_duration(remaining)}"
             fraction = min(current / total, 1.0)
-            self._set_train_progress(int(_BUILD_WEIGHT * fraction))
-            if current >= total:
-                tail = " · 准备训练…"
-            else:
-                tail = eta_text
+            self._set_train_progress(int(100 * fraction))
+            tail = " · 正在收尾…" if current >= total else eta_text
             self._set_train_footer(
-                f"训练中 · 整理数据集 {current}/{total}{tail}",
+                f"整理训练数据集 {current}/{total}{tail}",
                 STATUS_COLORS.get(task_store.STATUS_RUNNING),
             )
         elif key == "train":
@@ -865,7 +1252,7 @@ class TrainPageMixin:
                 remaining = (total - done) * (elapsed / delta)
                 eta_text = f" · 剩余约 {_fmt_duration(remaining)}"
         fraction = min(done / total, 1.0)
-        self._set_train_progress(int(_BUILD_WEIGHT + _TRAIN_WEIGHT * fraction))
+        self._set_train_progress(int(100 * fraction))
         tail = " · 正在收尾…" if done >= total else eta_text
         self._set_train_footer(
             f"训练中 · Epoch {done}/{total}{tail}",
@@ -875,9 +1262,71 @@ class TrainPageMixin:
     def _on_train_finished(self, code: int) -> None:
         if self._closing:
             self._train_active = False
+            self._train_cancel_requested = False
             return
         self._train_active = False
         self._refresh_train_log_view()
+        if self._train_job_kind == "prepare":
+            self._on_prepare_finished(code)
+        else:
+            self._on_training_finished(code)
+
+    def _on_prepare_finished(self, code: int) -> None:
+        prepare_result = self._prepare_result
+        canceled = self._train_cancel_requested and not (
+            code == 0 and prepare_result is not None
+        )
+        self._train_cancel_requested = False
+        self._prepare_result = None
+        failed_detail: str | None = None
+
+        if canceled:
+            self._set_train_progress(0)
+            self._set_train_footer(
+                "整理训练数据集已取消", STATUS_COLORS.get(task_store.STATUS_CANCELLED)
+            )
+        elif code == 0 and prepare_result is not None:
+            job_root = self._train_job_root or self._train_root_dir()
+            meta = load_prepared_dataset(job_root)
+            if meta is None and isinstance(prepare_result.get("meta"), dict):
+                meta = dict(prepare_result["meta"])
+            if self._train_root_dir() == job_root:
+                self._prepared_meta = meta
+            self._update_train_prepared_view()
+            self._update_train_preview()
+            if hasattr(self, "train_tabs"):
+                self.train_tabs.setCurrentIndex(1)
+            self._set_train_progress(100)
+            elapsed = prepare_result.get("elapsed")
+            suffix = f" · 用时 {elapsed} 秒" if elapsed is not None else ""
+            self._set_train_footer(
+                f"训练数据集已整理{suffix}", STATUS_COLORS.get(task_store.STATUS_DONE)
+            )
+        else:
+            if self._train_error:
+                message = self._train_error
+            elif code == 0:
+                message = "整理进程已结束，但没有返回训练数据集信息。"
+            else:
+                message = f"整理训练数据集进程退出码 {code}"
+            if not self._train_error:
+                tail = self.train_worker.bootstrap_tail()
+                if tail:
+                    message += "\n\n[子进程启动日志]\n" + tail
+            failed_detail = message
+            self._train_error = message
+            self._set_train_progress(0)
+            self._set_train_footer(
+                "整理训练数据集失败", STATUS_COLORS.get(task_store.STATUS_FAILED)
+            )
+            self._refresh_train_log_view()
+
+        self._update_train_actions()
+        self._update_actions()
+        if failed_detail:
+            QMessageBox.warning(self, "整理训练数据集失败", failed_detail)
+
+    def _on_training_finished(self, code: int) -> None:
         result = self._train_result
         canceled = self._train_cancel_requested and not (code == 0 and result is not None)
         self._train_cancel_requested = False
@@ -973,6 +1422,15 @@ class TrainPageMixin:
             parts.append(f"完成 {int(completed)}/{int(epochs)} 轮")
         if parts:
             lines.append(" · ".join(parts))
+        datasets = event.get("datasets") or []
+        if event.get("mode") == "video":
+            val_names = [
+                str(item.get("name") or "")
+                for item in datasets
+                if isinstance(item, dict) and item.get("role") == "val" and item.get("name")
+            ]
+            if val_names:
+                lines.append("验证视频：" + "、".join(val_names))
         lines.append("未自动替换 models/player_action.pt；需要时手动复制上面的 best.pt。")
         self.train_result_label.setText("\n".join(lines))
         self.train_result_label.setStyleSheet("color:#1a7f37;")

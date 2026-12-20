@@ -115,8 +115,14 @@ class PipelineProcess(QObject):
         entry = project_root() / "main.py"
         if entry.is_file():
             return [sys.executable, str(entry), flag, str(job_path)]
-        module = "codes.pipeline.worker" if mode == "worker" else "codes.pipeline.train_action"
-        return [sys.executable, "-m", module, str(job_path)]
+        if mode == "worker":
+            return [sys.executable, "-m", "codes.pipeline.worker", str(job_path)]
+        if mode == "prepare":
+            return [
+                sys.executable, "-m", "codes.pipeline.train_action",
+                "--prepare", str(job_path),
+            ]
+        return [sys.executable, "-m", "codes.pipeline.train_action", str(job_path)]
 
     def _write_bootstrap_header(self, cmd: list[str], env: dict, cwd: Path) -> None:
         """把启动参数写进 bootstrap.log 开头。

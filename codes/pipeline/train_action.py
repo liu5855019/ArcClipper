@@ -1,11 +1,18 @@
 # codes/pipeline/train_action.py
-# 训练动作分类模型：把 {output}/datasets/*_dataset 里已整理的动作图片合并成 train/val，
-# 用 Ultralytics 微调分类模型。训练结果只输出 best.pt，不自动替换 models/player_action.pt。
+# 训练动作分类模型：
+# 1) 在训练页「训练数据集」里把 {output}/datasets/*_dataset 整理为持久化的
+#    {output}/training_data/{train,val}/<action>/，并写入 meta.json；
+# 2) 训练时直接复用已整理的数据集，用 Ultralytics 微调分类模型；
+#    训练结果只输出 best.pt，不自动替换 models/player_action.pt。
 #
-# 用法: python -m codes.pipeline.train_action <job.json>
-# job.json 字段:
-#   datasets, run_dir, events, log, model, epochs, imgsz, batch, lr0,
-#   patience, workers, cos_lr, device, val_ratio, seed
+# 用法:
+#   python -m codes.pipeline.train_action <job.json>
+#   python -m codes.pipeline.train_action --prepare <prepare_job.json>
+# 训练 job.json 字段:
+#   dataset_dir, run_dir, events, log, model, epochs, imgsz, batch, lr0,
+#   patience, workers, cos_lr, device
+# 整理 job.json 字段:
+#   output_root, validation_videos, events, log
 #
 # 本模块顶层不 import torch / ultralytics，界面可以导入 scan_datasets / plan_split
 # 做数据集预览，而不会在界面线程加载训练框架。
@@ -13,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
@@ -27,7 +35,6 @@ from .export_dataset import ACTION_ZH, ACTIONS, IMAGE_SUFFIXES
 from .paths import default_train_base_model
 from .worker import _Emitter, _Redirect, _WorkerHooks
 
-DEFAULT_VAL_RATIO = 0.2
 DEFAULT_EPOCHS = 100
 DEFAULT_IMGSZ = 640
 DEFAULT_BATCH = 8
@@ -55,10 +62,32 @@ AUGMENT_PRESET = {
     "hsv_v": 0.4,
 }
 
+# 持久化训练数据集：放在输出根目录下但不是 datasets/*_dataset，避免被 scan_datasets 当成源视频。
+PREPARED_DATASET_DIRNAME = "training_data"
+PREPARED_META_FILENAME = "meta.json"
+PREPARED_META_VERSION = 1
+PREPARE_JOB_DIRNAME = "training_prepare"
+# 单一视频按类别划分、以及类别缺失补位时使用固定规则；界面不再暴露随机种子参数。
+SPLIT_SEED = 0
+TRAIN_SEED = 0
+FALLBACK_VAL_RATIO = 0.2
+
 
 # ======================================================================
 # 扫描 / 划分（纯函数，界面和训练进程共用同一套规则）
 # ======================================================================
+def _resolved_path(path: str | Path) -> Path:
+    target = Path(path).expanduser()
+    try:
+        return target.resolve()
+    except OSError:
+        return target
+
+
+def _path_key(path: str | Path) -> str:
+    return os.path.normcase(str(_resolved_path(path)))
+
+
 def _safe_name(name: str) -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name)).strip(" .")
     return cleaned or "dataset"
@@ -137,14 +166,6 @@ def scan_datasets(output_root: str | Path) -> list[dict]:
     return [scan_dataset(folder) for folder in folders]
 
 
-def _dataset_classes(dataset: dict) -> set[str]:
-    classes = dataset.get("classes")
-    if isinstance(classes, (list, tuple, set)):
-        return {str(item) for item in classes}
-    counts = dataset.get("counts") or {}
-    return {str(action) for action, count in counts.items() if int(count or 0) > 0}
-
-
 def _move_files(
     plan_datasets: dict[str, dict],
     action: str,
@@ -153,7 +174,7 @@ def _move_files(
     count: int,
     rng: random.Random,
 ) -> int:
-    """从 from_split 的若干数据集里抽 count 张图补到 to_split。"""
+    """从 from_split 的若干数据集里抽 count 张图补到同一数据集的 to_split。"""
     moved = 0
     for entry in plan_datasets.values():
         files = entry[from_split][action]
@@ -172,96 +193,55 @@ def _move_files(
     return moved
 
 
-def _choose_val_mask(datasets: list[dict], target: int, all_classes: set[str]) -> int:
-    """挑验证集视频子集：优先每类都有覆盖，再让图片数接近目标比例。"""
-    count = len(datasets)
-    if count <= 12:
-        best_score: tuple | None = None
-        best_mask = 1
-        for mask in range(1, (1 << count) - 1):
-            val_total = 0
-            val_classes: set[str] = set()
-            train_classes: set[str] = set()
-            for index, dataset in enumerate(datasets):
-                classes = _dataset_classes(dataset)
-                if mask & (1 << index):
-                    val_total += int(dataset.get("total") or 0)
-                    val_classes.update(classes)
-                else:
-                    train_classes.update(classes)
-            missing = len(all_classes - val_classes) + len(all_classes - train_classes)
-            score = (missing, abs(val_total - target), mask.bit_count())
-            if best_score is None or score < best_score:
-                best_score = score
-                best_mask = mask
-        return best_mask
-
-    # 数据集很多时枚举子集不现实：按数量从小到大凑验证集，至少留一个训练视频。
-    ordered = sorted(
-        range(count),
-        key=lambda index: (
-            int(datasets[index].get("total") or 0),
-            str(datasets[index].get("name") or ""),
-        ),
-    )
-    mask = 0
-    val_total = 0
-    for index in ordered[:-1]:
-        if val_total >= target:
-            break
-        mask |= 1 << index
-        val_total += int(datasets[index].get("total") or 0)
-    return mask or (1 << ordered[0])
-
-
 def plan_split(
     datasets: list[dict],
-    val_ratio: float = DEFAULT_VAL_RATIO,
-    seed: int = 0,
+    validation_paths: list[str] | tuple[str, ...] | set[str] = (),
 ) -> dict:
-    """生成训练/验证划分计划，不修改源数据集。
+    """按用户指定的验证视频生成训练/验证数据集计划，不修改源数据集。
 
-    - 多个数据集：按视频划分，同一个视频的图片只进训练或验证一侧；
-    - 只有一个数据集：退化为按类别随机划分；
-    - 某些类别在验证视频/训练视频里缺失时，再按类别补足，并写入 warnings。
+    - 多个可用数据集：勾选的视频整体进入验证集，其余整体进入训练集；
+      某些类别只在验证视频或训练视频里出现时，再按类别补足并写入 warnings；
+    - 只有一个可用数据集：无法按视频留出验证集，退化为按类别自动划分（固定规则）。
     """
-    try:
-        ratio = float(val_ratio)
-    except (TypeError, ValueError):
-        ratio = DEFAULT_VAL_RATIO
-    ratio = min(0.9, max(0.01, ratio))
-    try:
-        seed = int(seed)
-    except (TypeError, ValueError):
-        seed = 0
-
     usable = [
         dataset
         for dataset in datasets
-        if int(dataset.get("total") or 0) > 0
+        if dataset.get("usable") is not False
+        and int(dataset.get("total") or 0) > 0
         and dataset.get("files")
         and str(dataset.get("path") or "")
     ]
+    validation_keys = {
+        _path_key(path)
+        for path in (validation_paths or [])
+        if str(path or "").strip()
+    }
     plan_datasets: dict[str, dict] = {}
     for dataset in usable:
         path = str(dataset.get("path") or "")
-        if not path:
+        if not path or path in plan_datasets:
             continue
         plan_datasets[path] = {
             "name": str(dataset.get("name") or Path(path).name),
+            "role": "train",
             "train": {
                 action: list((dataset.get("files") or {}).get(action) or [])
                 for action in ACTIONS
             },
             "val": {action: [] for action in ACTIONS},
+            "source_total": int(dataset.get("total") or 0),
+            "source_counts": {
+                action: int((dataset.get("counts") or {}).get(action) or 0)
+                for action in ACTIONS
+            },
+            "source_pending": int(dataset.get("pending") or 0),
         }
 
     warnings: list[str] = []
     if not plan_datasets:
         return {
-            "mode": "random",
-            "val_ratio": ratio,
-            "seed": seed,
+            "mode": "video",
+            "validation_videos": [],
             "datasets": {},
             "dataset_info": [],
             "counts": {
@@ -271,9 +251,14 @@ def plan_split(
             "warnings": ["没有可用的数据集"],
         }
 
+    validation_videos: list[str] = []
     if len(plan_datasets) == 1:
         mode = "random"
         entry = next(iter(plan_datasets.values()))
+        entry["role"] = "both"
+        warnings.append(
+            "只有 1 个可训练数据集，无法按视频留出验证集，已按类别自动划分验证集"
+        )
         for index, action in enumerate(ACTIONS):
             files = entry["train"][action]
             if not files:
@@ -283,74 +268,76 @@ def plan_split(
                     f"{ACTION_ZH.get(action, action)} 只有 1 张，无法同时分到训练和验证，已放入训练集"
                 )
                 continue
-            rng = random.Random(seed * 1000 + index)
+            rng = random.Random(SPLIT_SEED * 1000 + index)
             rng.shuffle(files)
-            val_count = max(1, min(len(files) - 1, round(len(files) * ratio)))
+            val_count = max(1, min(len(files) - 1, round(len(files) * FALLBACK_VAL_RATIO)))
             entry["val"][action] = files[:val_count]
             entry["train"][action] = files[val_count:]
     else:
         mode = "video"
-        total = sum(int(dataset.get("total") or 0) for dataset in usable if str(dataset.get("path") or "") in plan_datasets)
-        target = max(1, min(total - 1, round(total * ratio)))
-        action_totals = {
-            action: sum(
-                int((dataset.get("counts") or {}).get(action) or 0)
-                for dataset in usable
-                if str(dataset.get("path") or "") in plan_datasets
-            )
-            for action in ACTIONS
-        }
-        all_classes = {action for action, count in action_totals.items() if count > 0}
-        val_mask = _choose_val_mask(usable, target, all_classes)
-
-        for index, dataset in enumerate(usable):
-            path = str(dataset.get("path") or "")
-            entry = plan_datasets.get(path)
-            if entry is None:
-                continue
-            if val_mask & (1 << index):
+        for path, entry in plan_datasets.items():
+            if _path_key(path) in validation_keys:
+                entry["role"] = "val"
+                validation_videos.append(path)
                 for action in ACTIONS:
                     entry["val"][action] = entry["train"][action]
                     entry["train"][action] = []
 
-        # 按视频划分后，个别类别可能只出现在训练视频或验证视频里：按类别补足。
-        for index, action in enumerate(ACTIONS):
-            total_action = action_totals[action]
-            if total_action <= 0:
-                continue
-            has_train = any(entry["train"][action] for entry in plan_datasets.values())
-            has_val = any(entry["val"][action] for entry in plan_datasets.values())
-            if total_action == 1:
-                if not has_train:
-                    _move_files(
-                        plan_datasets, action, "val", "train", 1,
-                        random.Random(seed * 1000 + 100 + index),
-                    )
-                warnings.append(
-                    f"{ACTION_ZH.get(action, action)} 只有 1 张，无法同时分到训练和验证，已放入训练集"
+        # 没有选验证视频，或选满了所有视频（没有训练视频）时，不做补位，
+        # 让 plan_problem 明确提示用户调整选择。
+        if validation_videos and len(validation_videos) < len(plan_datasets):
+            action_totals = {
+                action: sum(
+                    len(entry[split][action])
+                    for entry in plan_datasets.values()
+                    for split in ("train", "val")
                 )
-            elif not has_val:
-                count = max(1, min(total_action - 1, round(total_action * ratio)))
-                moved = _move_files(
-                    plan_datasets, action, "train", "val", count,
-                    random.Random(seed * 1000 + 100 + index),
-                )
-                if moved:
+                for action in ACTIONS
+            }
+            # 按视频划分后，个别类别可能只出现在训练视频或验证视频里：按类别补足。
+            for index, action in enumerate(ACTIONS):
+                total_action = action_totals[action]
+                if total_action <= 0:
+                    continue
+                has_train = any(entry["train"][action] for entry in plan_datasets.values())
+                has_val = any(entry["val"][action] for entry in plan_datasets.values())
+                if total_action == 1:
+                    if not has_train:
+                        _move_files(
+                            plan_datasets, action, "val", "train", 1,
+                            random.Random(SPLIT_SEED * 1000 + 100 + index),
+                        )
                     warnings.append(
-                        f"{ACTION_ZH.get(action, action)}：验证视频里没有这个类别，"
-                        f"已从训练视频抽 {moved} 张补到验证集"
+                        f"{ACTION_ZH.get(action, action)} 只有 1 张，无法同时分到训练和验证，已放入训练集"
                     )
-            elif not has_train:
-                count = max(1, min(total_action - 1, total_action - round(total_action * ratio)))
-                moved = _move_files(
-                    plan_datasets, action, "val", "train", count,
-                    random.Random(seed * 1000 + 100 + index),
-                )
-                if moved:
-                    warnings.append(
-                        f"{ACTION_ZH.get(action, action)}：训练视频里没有这个类别，"
-                        f"已从验证视频抽 {moved} 张补到训练集"
+                elif not has_val:
+                    count = max(1, min(total_action - 1, round(total_action * FALLBACK_VAL_RATIO)))
+                    moved = _move_files(
+                        plan_datasets, action, "train", "val", count,
+                        random.Random(SPLIT_SEED * 1000 + 100 + index),
                     )
+                    if moved:
+                        warnings.append(
+                            f"{ACTION_ZH.get(action, action)}：验证视频里没有这个类别，"
+                            f"已从训练视频抽 {moved} 张补到验证集"
+                        )
+                elif not has_train:
+                    count = max(
+                        1,
+                        min(
+                            total_action - 1,
+                            total_action - round(total_action * FALLBACK_VAL_RATIO),
+                        ),
+                    )
+                    moved = _move_files(
+                        plan_datasets, action, "val", "train", count,
+                        random.Random(SPLIT_SEED * 1000 + 100 + index),
+                    )
+                    if moved:
+                        warnings.append(
+                            f"{ACTION_ZH.get(action, action)}：训练视频里没有这个类别，"
+                            f"已从验证视频抽 {moved} 张补到训练集"
+                        )
 
     counts = {
         "train": {action: 0 for action in ACTIONS},
@@ -362,22 +349,19 @@ def plan_split(
                 counts[split][action] += len(entry[split][action])
 
     dataset_info = []
-    for dataset in usable:
-        path = str(dataset.get("path") or "")
-        if path not in plan_datasets:
-            continue
+    for path, entry in plan_datasets.items():
         dataset_info.append({
-            "name": plan_datasets[path]["name"],
+            "name": entry["name"],
             "path": path,
-            "total": int(dataset.get("total") or 0),
-            "counts": {action: int((dataset.get("counts") or {}).get(action) or 0) for action in ACTIONS},
-            "pending": int(dataset.get("pending") or 0),
+            "role": entry["role"],
+            "total": entry["source_total"],
+            "counts": entry["source_counts"],
+            "pending": entry["source_pending"],
         })
 
     return {
         "mode": mode,
-        "val_ratio": ratio,
-        "seed": seed,
+        "validation_videos": validation_videos,
         "datasets": plan_datasets,
         "dataset_info": dataset_info,
         "counts": counts,
@@ -386,11 +370,9 @@ def plan_split(
 
 
 # ======================================================================
-# 训练目录 / 数据快照
+# 训练目录 / 持久化训练数据集
 # ======================================================================
-def new_run_dir(output_root: str | Path) -> Path:
-    """每次训练一个独立目录：{output}/training/YYYYMMDD_HHMMSS[_2]。"""
-    base = Path(output_root) / "training"
+def _new_timestamp_dir(base: Path) -> Path:
     stamp = time.strftime("%Y%m%d_%H%M%S")
     candidate = base / stamp
     index = 2
@@ -398,6 +380,21 @@ def new_run_dir(output_root: str | Path) -> Path:
         candidate = base / f"{stamp}_{index}"
         index += 1
     return candidate
+
+
+def new_run_dir(output_root: str | Path) -> Path:
+    """每次训练一个独立目录：{output}/training/YYYYMMDD_HHMMSS[_2]。"""
+    return _new_timestamp_dir(Path(output_root) / "training")
+
+
+def new_prepare_dir(output_root: str | Path) -> Path:
+    """每次整理训练数据集一个日志目录：{output}/training_prepare/YYYYMMDD_HHMMSS[_2]。"""
+    return _new_timestamp_dir(Path(output_root) / PREPARE_JOB_DIRNAME)
+
+
+def prepared_dataset_dir(output_root: str | Path) -> Path:
+    """持久化训练数据集目录：{output}/training_data。"""
+    return Path(output_root) / PREPARED_DATASET_DIRNAME
 
 
 def _next_target(target_dir: Path, filename: str) -> Path:
@@ -412,13 +409,13 @@ def _next_target(target_dir: Path, filename: str) -> Path:
     return target
 
 
-def prepare_dataset(
+def materialize_dataset(
     plan: dict,
-    run_dir: str | Path,
+    dataset_dir: str | Path,
     progress=None,
 ) -> tuple[Path, dict]:
-    """把计划里的图片硬链接（失败时复制）到 run_dir/dataset/{train,val}/<action>/。"""
-    dataset_dir = Path(run_dir) / "dataset"
+    """把计划里的图片硬链接（失败时复制）到 dataset_dir/{train,val}/<action>/。"""
+    dataset_dir = Path(dataset_dir)
     if dataset_dir.exists():
         shutil.rmtree(dataset_dir)
     dataset_dir.mkdir(parents=True, exist_ok=True)
@@ -503,57 +500,43 @@ def _write_json(path: Path, payload: dict) -> None:
     )
 
 
-def _log_plan(
-    emitter: _Emitter,
-    plan: dict,
-    stats: dict | None = None,
-    *,
-    details: bool = True,
-) -> None:
-    if details:
-        emitter.log("训练数据集：")
-        for item in plan["dataset_info"]:
-            detail = " ".join(
-                f"{ACTION_ZH.get(action, action)}{item['counts'].get(action, 0)}"
-                for action in ACTIONS
-                if item["counts"].get(action, 0) > 0
-            )
-            extra = f"，未整理 {item['pending']} 张" if item.get("pending") else ""
-            emitter.log(f"  {item['name']}：{item['total']} 张（{detail}）{extra}")
-        mode_text = "按视频划分" if plan["mode"] == "video" else "按类别随机划分"
-        emitter.log(
-            f"划分方式：{mode_text} · 验证比例 {plan['val_ratio']:.0%} · 随机种子 {plan['seed']}"
-        )
-        train_total = sum(plan["counts"]["train"].values())
-        val_total = sum(plan["counts"]["val"].values())
-        emitter.log(f"训练集 {train_total} 张 / 验证集 {val_total} 张")
-    if stats is not None:
-        emitter.log(
-            f"数据集快照：硬链接 {stats['linked']} 张，复制 {stats['copied']} 张"
-            + (f"，缺失 {stats['missing']} 张" if stats["missing"] else "")
-            + (f"，写入失败 {stats['failed']} 张" if stats["failed"] else "")
-        )
-    if details:
-        for warning in plan.get("warnings") or []:
-            emitter.log(f"提示：{warning}", level="warning")
-
-
-# ======================================================================
-# 训练
-# ======================================================================
-def plan_problem(plan: dict) -> str | None:
-    """检查划分结果能否训练；没问题返回 None，否则返回中文原因。"""
-    counts = plan.get("counts") or {}
-    train_counts = counts.get("train") or {}
-    val_counts = counts.get("val") or {}
-    train_classes = [action for action in ACTIONS if train_counts.get(action, 0) > 0]
+def counts_problem(train_counts: dict | None, val_counts: dict | None) -> str | None:
+    """检查训练/验证图片数能否训练；没问题返回 None，否则返回中文原因。"""
+    train_counts = train_counts or {}
+    val_counts = val_counts or {}
+    train_classes = [
+        action for action in ACTIONS if int(train_counts.get(action, 0) or 0) > 0
+    ]
     train_total = sum(int(value or 0) for value in train_counts.values())
     val_total = sum(int(value or 0) for value in val_counts.values())
     if len(train_classes) < 2 or train_total < MIN_TOTAL_IMAGES:
         return f"训练集至少需要 2 个类别、{MIN_TOTAL_IMAGES} 张图片"
     if val_total <= 0:
-        return "验证集没有图片，无法训练；请增加数据集或调整验证比例"
+        return "验证集没有图片，请至少勾选一个验证视频"
     return None
+
+
+def plan_problem(plan: dict | None) -> str | None:
+    """检查划分结果能否生成训练数据集；没问题返回 None，否则返回中文原因。"""
+    if not plan:
+        return "没有可用的数据集"
+    plan_datasets = plan.get("datasets") or {}
+    dataset_info = plan.get("dataset_info") or []
+    if not plan_datasets and not dataset_info:
+        return "没有可用的数据集"
+    if plan.get("mode") == "video":
+        if not (plan.get("validation_videos") or []):
+            return "请至少勾选一个验证视频"
+        if plan_datasets:
+            has_train = any(
+                entry.get("role") == "train" for entry in plan_datasets.values()
+            )
+        else:
+            has_train = any(item.get("role") == "train" for item in dataset_info)
+        if not has_train:
+            return "至少保留一个训练视频"
+    counts = plan.get("counts") or {}
+    return counts_problem(counts.get("train"), counts.get("val"))
 
 
 def _validate_plan(plan: dict) -> None:
@@ -562,6 +545,204 @@ def _validate_plan(plan: dict) -> None:
         raise RuntimeError(problem)
 
 
+def build_prepared_dataset(
+    output_root: str | Path,
+    validation_paths: list[str] | tuple[str, ...] | set[str] = (),
+    progress=None,
+) -> tuple[Path, dict]:
+    """按指定验证视频整理并持久化训练数据集，随后训练直接复用。
+
+    先写到同目录临时文件夹，全部完成后再整体换名为 {output}/training_data。
+    """
+    root = _resolved_path(output_root)
+    final_dir = prepared_dataset_dir(root)
+    usable = [dataset for dataset in scan_datasets(root) if dataset.get("usable")]
+    if not usable:
+        raise RuntimeError(f"没有可用的训练数据集：请先把视频导出到 {root / 'datasets'}。")
+    plan = plan_split(usable, validation_paths=validation_paths)
+    _validate_plan(plan)
+
+    final_dir.parent.mkdir(parents=True, exist_ok=True)
+    if final_dir.exists() and not final_dir.is_dir():
+        raise RuntimeError(f"训练数据集路径被同名文件占用：{final_dir}")
+    tmp_dir = final_dir.parent / (
+        f".{PREPARED_DATASET_DIRNAME}.building-{os.getpid()}-{time.time_ns()}"
+    )
+    try:
+        _, stats = materialize_dataset(plan, tmp_dir, progress=progress)
+        problem = counts_problem(stats["train"], stats["val"])
+        if problem:
+            raise RuntimeError(f"整理后的数据集无法训练：{problem}")
+        meta = {
+            "version": PREPARED_META_VERSION,
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "output_root": str(root),
+            "dataset_dir": str(final_dir),
+            "mode": plan["mode"],
+            "validation_videos": list(plan.get("validation_videos") or []),
+            "datasets": _plain(plan["dataset_info"]),
+            "planned_train": _plain(plan["counts"]["train"]),
+            "planned_val": _plain(plan["counts"]["val"]),
+            "train": _plain(stats["train"]),
+            "val": _plain(stats["val"]),
+            "linked": stats["linked"],
+            "copied": stats["copied"],
+            "missing": stats["missing"],
+            "failed": stats["failed"],
+            "warnings": list(plan.get("warnings") or []),
+        }
+        _write_json(tmp_dir / PREPARED_META_FILENAME, meta)
+
+        backup_dir: Path | None = None
+        if final_dir.exists():
+            backup_dir = final_dir.parent / (
+                f".{PREPARED_DATASET_DIRNAME}.old-{time.time_ns()}"
+            )
+            final_dir.rename(backup_dir)
+        try:
+            tmp_dir.rename(final_dir)
+        except BaseException:
+            if backup_dir is not None and backup_dir.exists() and not final_dir.exists():
+                try:
+                    backup_dir.rename(final_dir)
+                except OSError:
+                    pass
+            raise
+        if backup_dir is not None:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        return final_dir, meta
+    except BaseException:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+def _load_prepared_meta(dataset_dir: str | Path) -> dict | None:
+    dataset_dir = Path(dataset_dir)
+    if not dataset_dir.is_dir():
+        return None
+    if not (dataset_dir / "train").is_dir() or not (dataset_dir / "val").is_dir():
+        return None
+    meta_path = dataset_dir / PREPARED_META_FILENAME
+    if not meta_path.is_file():
+        return None
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    if not isinstance(meta.get("train"), dict) or not isinstance(meta.get("val"), dict):
+        return None
+    if sum(int(value or 0) for value in meta["train"].values()) <= 0:
+        return None
+    if sum(int(value or 0) for value in meta["val"].values()) <= 0:
+        return None
+    meta = dict(meta)
+    meta["dataset_dir"] = str(dataset_dir)
+    meta["datasets"] = list(meta.get("datasets") or [])
+    meta["validation_videos"] = list(meta.get("validation_videos") or [])
+    meta["warnings"] = list(meta.get("warnings") or [])
+    return meta
+
+
+def load_prepared_dataset(output_root: str | Path) -> dict | None:
+    """读取当前输出目录下已整理的持久化训练数据集信息；不存在/不完整返回 None。"""
+    return _load_prepared_meta(prepared_dataset_dir(_resolved_path(output_root)))
+
+
+def delete_prepared_dataset(output_root: str | Path) -> bool:
+    """删除已整理的训练数据集（只删 training_data，不删除 datasets 源数据）。"""
+    path = prepared_dataset_dir(_resolved_path(output_root))
+    if not path.exists():
+        return False
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+    return True
+
+
+def _counts_text(counts: dict | None) -> str:
+    counts = counts or {}
+    parts = [
+        f"{ACTION_ZH.get(action, action)} {int(counts.get(action, 0) or 0)}"
+        for action in ACTIONS
+        if int(counts.get(action, 0) or 0) > 0
+    ]
+    return " · ".join(parts) if parts else "无"
+
+
+def _log_plan(
+    emitter: _Emitter,
+    plan: dict,
+    stats: dict | None = None,
+) -> None:
+    emitter.log("参与训练的数据集：")
+    for item in plan.get("dataset_info") or []:
+        role = item.get("role")
+        role_text = (
+            "验证视频" if role == "val"
+            else "训练视频" if role == "train"
+            else "唯一数据集"
+        )
+        detail = " ".join(
+            f"{ACTION_ZH.get(action, action)}{item['counts'].get(action, 0)}"
+            for action in ACTIONS
+            if item["counts"].get(action, 0) > 0
+        )
+        extra = f"，未整理 {item['pending']} 张" if item.get("pending") else ""
+        emitter.log(f"  [{role_text}] {item['name']}：{item['total']} 张（{detail}）{extra}")
+    if plan.get("mode") == "video":
+        val_count = len(plan.get("validation_videos") or [])
+        train_count = sum(
+            1 for item in plan.get("dataset_info") or [] if item.get("role") == "train"
+        )
+        emitter.log(
+            f"划分方式：按视频指定验证集（验证视频 {val_count} 个，训练视频 {train_count} 个）"
+        )
+    else:
+        emitter.log("划分方式：只有 1 个数据集，按类别自动划分验证集")
+    train_counts = plan["counts"]["train"]
+    val_counts = plan["counts"]["val"]
+    emitter.log(f"训练集 {sum(train_counts.values())} 张：{_counts_text(train_counts)}")
+    emitter.log(f"验证集 {sum(val_counts.values())} 张：{_counts_text(val_counts)}")
+    if stats is not None:
+        emitter.log(
+            f"数据集写入：硬链接 {stats['linked']} 张，复制 {stats['copied']} 张"
+            + (f"，缺失 {stats['missing']} 张" if stats["missing"] else "")
+            + (f"，写入失败 {stats['failed']} 张" if stats["failed"] else "")
+        )
+    for warning in plan.get("warnings") or []:
+        emitter.log(f"提示：{warning}", level="warning")
+
+
+def _log_prepared_info(emitter: _Emitter, meta: dict) -> None:
+    emitter.log(
+        f"使用已整理的训练数据集：{meta['dataset_dir']}"
+        + (f"（整理时间 {meta['created_at']}）" if meta.get("created_at") else "")
+    )
+    datasets = meta.get("datasets") or []
+    if meta.get("mode") == "video":
+        val_names = [
+            str(item.get("name") or "") for item in datasets if item.get("role") == "val"
+        ]
+        train_names = [
+            str(item.get("name") or "") for item in datasets if item.get("role") == "train"
+        ]
+        emitter.log("验证视频：" + ("、".join(name for name in val_names if name) or "无"))
+        emitter.log("训练视频：" + ("、".join(name for name in train_names if name) or "无"))
+    else:
+        emitter.log("划分方式：只有 1 个数据集，按类别自动划分验证集")
+    emitter.log(f"训练集 {sum(meta['train'].values())} 张：{_counts_text(meta['train'])}")
+    emitter.log(f"验证集 {sum(meta['val'].values())} 张：{_counts_text(meta['val'])}")
+    for warning in meta.get("warnings") or []:
+        emitter.log(f"提示：{warning}", level="warning")
+
+
+# ======================================================================
+# 训练
+# ======================================================================
 def _remap_classifier_head(net, target_names: list[str]) -> dict:
     """按类别名称复用基础模型分类头权重（例如新增 other 类别时保留原 5 类权重）。"""
     import torch
@@ -636,6 +817,52 @@ def _dataset_train_classes(dataset_dir: Path) -> list[str]:
         return []
 
 
+def _numeric(value: Any) -> float | None:
+    try:
+        if hasattr(value, "detach"):
+            value = value.detach()
+        if hasattr(value, "item"):
+            value = value.item()
+        number = float(value)
+    except (TypeError, ValueError, RuntimeError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _fmt_metric_number(value: Any, fmt: str) -> str | None:
+    number = _numeric(value)
+    if number is None:
+        return None
+    return format(number, fmt)
+
+
+def metrics_line(prefix: str, metrics: dict | None) -> str:
+    """把每轮验证/训练指标整理成一行日志，保留更多训练细节。"""
+    metrics = metrics or {}
+    parts = [prefix]
+
+    def add(label: str, value: Any, fmt: str) -> None:
+        text = _fmt_metric_number(value, fmt)
+        if text is not None:
+            parts.append(f"{label} {text}")
+
+    add("train_loss", metrics.get("train/loss"), ".4f")
+    add("val_loss", metrics.get("val/loss"), ".4f")
+    top1 = _numeric(metrics.get("metrics/accuracy_top1"))
+    if top1 is not None:
+        parts.append(f"Top-1 {top1 * 100:.2f}%")
+    top5 = _numeric(metrics.get("metrics/accuracy_top5"))
+    if top5 is not None:
+        parts.append(f"Top-5 {top5 * 100:.2f}%")
+    add("lr", metrics.get("lr/pg0"), ".6g")
+    seconds = _fmt_metric_number(metrics.get("epoch_time"), ".1f")
+    if seconds is not None:
+        parts.append(f"用时 {seconds}s")
+    return " · ".join(parts)
+
+
 def train_model(
     job: dict,
     plan: dict,
@@ -680,7 +907,6 @@ def train_model(
         cos_lr = raw_cos_lr.strip().lower() not in {"0", "false", "no", "off", ""}
     else:
         cos_lr = bool(raw_cos_lr)
-    seed = int(plan.get("seed") or 0)
     model_path = Path(job.get("model") or default_train_base_model())
     if not model_path.is_file():
         raise RuntimeError(f"基础模型不存在：{model_path}")
@@ -770,30 +996,34 @@ def train_model(
         trainer_state["completed"] = max(trainer_state["completed"], epoch + 1)
         hooks.progress("train", epoch + 1, epochs_total)
 
-    def metrics_line(prefix: str, metrics: dict) -> str:
-        parts = [prefix]
-        top1 = metrics.get("metrics/accuracy_top1")
-        top5 = metrics.get("metrics/accuracy_top5")
-        val_loss = metrics.get("val/loss")
-        if isinstance(top1, (int, float)):
-            parts.append(f"Top-1 {float(top1) * 100:.2f}%")
-        if isinstance(top5, (int, float)):
-            parts.append(f"Top-5 {float(top5) * 100:.2f}%")
-        if isinstance(val_loss, (int, float)):
-            parts.append(f"val_loss {float(val_loss):.4f}")
-        return " · ".join(parts)
-
     def on_fit_epoch_end(trainer) -> None:
-        metrics = _plain(getattr(trainer, "metrics", {}) or {})
+        raw_metrics = _plain(getattr(trainer, "metrics", {}) or {})
         epoch = int(getattr(trainer, "epoch", 0))
         epochs_total = int(getattr(trainer, "epochs", epochs))
         # 训练循环里 trainer.epoch 与 on_train_epoch_end 记录的一致；
         # final_eval 会把 epoch 再 +1 后重跑这个回调，用来验证最佳模型。
         if getattr(trainer, "_arc_train_epoch", None) != epoch:
-            emitter.log(metrics_line("最佳模型验证", metrics))
+            emitter.log(metrics_line("最佳模型验证", raw_metrics))
             return
         if epoch >= epochs_total:
             return
+        metrics = dict(raw_metrics)
+        tloss = getattr(trainer, "tloss", None)
+        if isinstance(tloss, dict):
+            for key, value in tloss.items():
+                number = _numeric(value)
+                if number is not None:
+                    metrics[f"train/{key}"] = number
+        lr_values = getattr(trainer, "lr", None)
+        if isinstance(lr_values, dict):
+            for key, value in lr_values.items():
+                number = _numeric(value)
+                if number is not None:
+                    metrics[str(key)] = number
+        epoch_time = _numeric(getattr(trainer, "epoch_time", None))
+        if epoch_time is not None:
+            metrics["epoch_time"] = epoch_time
+        metrics = _plain(metrics)
         emitter.emit({
             "type": "epoch",
             "epoch": epoch + 1,
@@ -830,7 +1060,7 @@ def train_model(
         optimizer=OPTIMIZER,
         lr0=lr0,
         patience=patience,
-        seed=seed,
+        seed=TRAIN_SEED,
         deterministic=True,
         plots=True,
         verbose=False,
@@ -854,7 +1084,9 @@ def train_model(
     metrics = _plain(getattr(trainer, "metrics", None) or (results if isinstance(results, dict) else {}))
     elapsed = round(time.time() - started_at, 1)
     summary = {
+        "kind": "train",
         "run_dir": str(job["run_dir"]),
+        "dataset_dir": str(dataset_dir),
         "best": str(best),
         "last": str(last) if str(last) and last.is_file() else "",
         "metrics": metrics,
@@ -862,10 +1094,10 @@ def train_model(
         "completed_epochs": int(trainer_state["completed"]),
         "train": plan["counts"]["train"],
         "val": plan["counts"]["val"],
-        "datasets": plan["dataset_info"],
-        "mode": plan["mode"],
-        "val_ratio": plan["val_ratio"],
-        "seed": seed,
+        "datasets": plan.get("dataset_info") or [],
+        "validation_videos": plan.get("validation_videos") or [],
+        "mode": plan.get("mode") or "",
+        "warnings": plan.get("warnings") or [],
         "args": {
             "epochs": epochs,
             "imgsz": imgsz,
@@ -890,6 +1122,86 @@ def train_model(
 # ======================================================================
 # 子进程入口
 # ======================================================================
+def prepare_main(job_path: str) -> int:
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    run_dir = Path(job_path).parent
+    run_dir.mkdir(parents=True, exist_ok=True)
+    events_path = Path(job.get("events") or (run_dir / "events.jsonl"))
+    log_path = Path(job.get("log") or (run_dir / "prepare.log"))
+    emitter = _Emitter(events_path, log_path, title="训练数据集")
+
+    old_stdout, old_stderr = sys.stdout, sys.stderr
+    sys.stdout = _Redirect(emitter, "stdout")
+    sys.stderr = _Redirect(emitter, "stderr")
+    started_at = time.time()
+
+    try:
+        root_text = str(job.get("output_root") or "").strip()
+        if not root_text:
+            raise RuntimeError("缺少输出目录 output_root。")
+        output_root = _resolved_path(root_text)
+        validation_videos = [str(path) for path in (job.get("validation_videos") or [])]
+        emitter.emit({
+            "type": "run_start",
+            "kind": "prepare",
+            "output_root": str(output_root),
+            "dataset_dir": str(prepared_dataset_dir(output_root)),
+            "validation_videos": validation_videos,
+        })
+
+        usable = [dataset for dataset in scan_datasets(output_root) if dataset.get("usable")]
+        if not usable:
+            raise RuntimeError(
+                f"没有可用的训练数据集：请先把视频导出到 {output_root / 'datasets'}。"
+            )
+        plan = plan_split(usable, validation_paths=validation_videos)
+        _validate_plan(plan)
+        _log_plan(emitter, plan)
+
+        hooks = _WorkerHooks(emitter)
+        emitter.log("正在整理训练数据集（优先硬链接，失败时复制）…")
+        final_dir, meta = build_prepared_dataset(
+            output_root,
+            validation_paths=validation_videos,
+            progress=lambda done, total: hooks.progress("build", done, total),
+        )
+        emitter.log(f"训练数据集已整理：{final_dir}")
+        if meta.get("missing") or meta.get("failed"):
+            emitter.log(
+                f"警告：有 {meta.get('missing', 0)} 张源图缺失、"
+                f"{meta.get('failed', 0)} 张写入失败，已跳过。",
+                level="warning",
+            )
+        elapsed = round(time.time() - started_at, 1)
+        emitter.log(f"===== 训练数据集整理完成，用时 {elapsed} 秒 =====")
+        emitter.emit({
+            "type": "result",
+            "kind": "prepare",
+            "dataset_dir": str(final_dir),
+            "meta": meta,
+            "elapsed": elapsed,
+        })
+        return 0
+
+    except BaseException as exc:  # noqa: BLE001 - 需要把任何异常都回报给界面
+        emitter.log(f"===== 训练数据集整理失败: {type(exc).__name__}: {exc} =====")
+        emitter.emit({
+            "type": "error",
+            "message": f"{type(exc).__name__}: {exc}",
+            "traceback": traceback.format_exc(),
+        })
+        return 1
+
+    finally:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001, S110
+            pass
+        sys.stdout, sys.stderr = old_stdout, old_stderr
+        emitter.close()
+
+
 def main(job_path: str) -> int:
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
     run_dir = Path(job["run_dir"])
@@ -904,40 +1216,53 @@ def main(job_path: str) -> int:
     started_at = time.time()
 
     try:
-        dataset_paths = [str(path) for path in (job.get("datasets") or [])]
-        if not dataset_paths:
-            raise RuntimeError("没有选择训练数据集。")
-
-        selected: list[dict] = []
-        problems: list[str] = []
-        for path_text in dataset_paths:
-            folder = Path(path_text)
-            if not folder.is_dir():
-                problems.append(f"数据集目录不存在：{folder}")
-                continue
-            dataset = scan_dataset(folder)
-            if not dataset["usable"]:
-                problems.append(f"{dataset['name']}：{dataset['reason']}")
-                continue
-            selected.append(dataset)
-        if problems:
-            raise RuntimeError("所选数据集不可用：\n" + "\n".join(problems))
-
-        plan = plan_split(
-            selected,
-            val_ratio=job.get("val_ratio", DEFAULT_VAL_RATIO),
-            seed=job.get("seed", 0),
-        )
-        _validate_plan(plan)
-        _log_plan(emitter, plan)
+        dataset_text = str(job.get("dataset_dir") or "").strip()
+        if not dataset_text:
+            raise RuntimeError(
+                "还没有整理训练数据集：请先在训练页的『训练数据集』页生成。"
+            )
+        dataset_dir = _resolved_path(dataset_text)
+        if not dataset_dir.is_dir():
+            raise RuntimeError(
+                f"训练数据集不存在：{dataset_dir}。请重新整理训练数据集。"
+            )
+        meta = _load_prepared_meta(dataset_dir)
+        if meta is None:
+            raise RuntimeError(
+                f"训练数据集不完整或缺少 {PREPARED_META_FILENAME}：{dataset_dir}。"
+                "请重新整理训练数据集。"
+            )
+        counts = {
+            "train": {
+                action: int((meta.get("train") or {}).get(action, 0) or 0)
+                for action in ACTIONS
+            },
+            "val": {
+                action: int((meta.get("val") or {}).get(action, 0) or 0)
+                for action in ACTIONS
+            },
+        }
+        problem = counts_problem(counts["train"], counts["val"])
+        if problem:
+            raise RuntimeError(
+                f"训练数据集不可用：{problem}。请重新整理训练数据集。"
+            )
+        plan = {
+            "mode": meta.get("mode") or "video",
+            "counts": counts,
+            "dataset_info": meta.get("datasets") or [],
+            "validation_videos": meta.get("validation_videos") or [],
+            "warnings": meta.get("warnings") or [],
+        }
+        _log_prepared_info(emitter, meta)
 
         emitter.emit({
             "type": "run_start",
+            "kind": "train",
             "run_dir": str(run_dir),
-            "counts": plan["counts"],
+            "dataset_dir": str(dataset_dir),
+            "counts": counts,
             "mode": plan["mode"],
-            "val_ratio": plan["val_ratio"],
-            "seed": plan["seed"],
             "epochs": int(job.get("epochs") or DEFAULT_EPOCHS),
             "imgsz": int(job.get("imgsz") or DEFAULT_IMGSZ),
             "batch": int(job.get("batch") or DEFAULT_BATCH),
@@ -945,41 +1270,7 @@ def main(job_path: str) -> int:
         })
 
         hooks = _WorkerHooks(emitter)
-        emitter.log("正在整理数据集快照（优先硬链接，失败时复制）…")
-        dataset_dir, build_stats = prepare_dataset(
-            plan,
-            run_dir,
-            progress=lambda done, total: hooks.progress("build", done, total),
-        )
-        _log_plan(emitter, plan, build_stats, details=False)
-        if build_stats["missing"] or build_stats["failed"]:
-            emitter.log(
-                f"警告：有 {build_stats['missing']} 张源图缺失、{build_stats['failed']} 张写入失败，已跳过。",
-                level="warning",
-            )
-        actual_plan = dict(plan)
-        actual_plan["counts"] = {"train": build_stats["train"], "val": build_stats["val"]}
-        _validate_plan(actual_plan)
-
-        stats_payload = {
-            "run_dir": str(run_dir),
-            "mode": plan["mode"],
-            "val_ratio": plan["val_ratio"],
-            "seed": plan["seed"],
-            "datasets": plan["dataset_info"],
-            "planned_train": plan["counts"]["train"],
-            "planned_val": plan["counts"]["val"],
-            "train": build_stats["train"],
-            "val": build_stats["val"],
-            "linked": build_stats["linked"],
-            "copied": build_stats["copied"],
-            "missing": build_stats["missing"],
-            "failed": build_stats["failed"],
-            "warnings": plan["warnings"],
-        }
-        _write_json(run_dir / "dataset_stats.json", stats_payload)
-
-        summary = train_model(job, actual_plan, dataset_dir, emitter, hooks, started_at)
+        summary = train_model(job, plan, dataset_dir, emitter, hooks, started_at)
         emitter.emit({"type": "result", **summary})
         return 0
 
@@ -1003,7 +1294,16 @@ def main(job_path: str) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("用法: python -m codes.pipeline.train_action <job.json>", file=sys.stderr)
+    args = sys.argv[1:]
+    if not args:
+        print(
+            "用法: python -m codes.pipeline.train_action [--prepare] <job.json>",
+            file=sys.stderr,
+        )
         raise SystemExit(1)
-    raise SystemExit(main(sys.argv[1]))
+    if args[0] == "--prepare":
+        if len(args) < 2:
+            print("--prepare 需要 job.json 路径", file=sys.stderr)
+            raise SystemExit(2)
+        raise SystemExit(prepare_main(args[1]))
+    raise SystemExit(main(args[-1]))
