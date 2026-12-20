@@ -155,11 +155,13 @@ class SettingsPageMixin:
         self.params_state.setText("已保存，新建任务时使用")
         QTimer.singleShot(2500, self._reset_params_state_text)
 
-        # 输出根变了：重新扫任务、重查磁盘空间。
+        # 输出根变了：重新扫任务、重查磁盘空间，训练页的数据集列表也跟着刷新。
         self._scanned_root = ""
         self._refresh_task_table()
         self._refresh_env()
         self._update_out_hint()
+        if hasattr(self, "_refresh_train_datasets"):
+            self._refresh_train_datasets()
         if not saved:
             QMessageBox.warning(
                 self, "配置没有写入",
@@ -302,6 +304,9 @@ class SettingsPageMixin:
         except (TypeError, ValueError):
             page = 0
         self._go_page(page if 0 <= page < self.stack.count() else 0)
+        # 训练页可能在读取 settings 之前已经按默认输出目录扫过一次，这里按实际目录刷新。
+        if hasattr(self, "_refresh_train_datasets"):
+            self._refresh_train_datasets()
 
     def _save_settings(self) -> None:
         self.settings.setValue("geometry", self.saveGeometry())

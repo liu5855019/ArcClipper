@@ -27,17 +27,19 @@ from codes.ui.app_settings import AppSettings
 from codes.ui.settings_page import SettingsPageMixin
 from codes.ui.start_page import StartPageMixin
 from codes.ui.tasks_page import TasksPageMixin
+from codes.ui.train_page import TrainPageMixin
 from codes.ui.widgets import _ExportThread, _PreviewThread
 from codes.ui.worker_client import PipelineProcess
 
 
-class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow):
+class MainWindow(StartPageMixin, TasksPageMixin, TrainPageMixin, SettingsPageMixin, QMainWindow):
     def __init__(self, settings: AppSettings | None = None) -> None:
         super().__init__()
         self.settings = settings if settings is not None else AppSettings()
         self.worker = PipelineProcess(self)
         self.worker.event.connect(self._on_event)
         self.worker.finished.connect(self._on_finished)
+        self._init_train_state()
 
         self._env_ok = False
         self._env: dict = {}
@@ -112,6 +114,7 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_start_page())
         self.stack.addWidget(self._build_tasks_page())
+        self.stack.addWidget(self._build_train_page())
         self.stack.addWidget(self._build_settings_page())
         right_layout.addWidget(self.stack, 1)
         right_layout.addWidget(self._build_footer())
@@ -133,7 +136,7 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
         layout.addWidget(title)
         layout.addSpacing(12)
 
-        nav_items = [("▶", "任务"), ("☰", "任务列表"), ("⚙", "设置")]
+        nav_items = [("▶", "任务"), ("☰", "任务列表"), ("◈", "训练"), ("⚙", "设置")]
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
@@ -206,12 +209,22 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
             self._refresh_task_table()
             if self._current_task_path:
                 self._select_task(self._current_task_path)
+        elif index == 2:
+            self._refresh_train_datasets()
+            self._update_train_actions()
 
     def closeEvent(self, event) -> None:
-        if self.worker.is_running():
+        pipeline_running = self.worker.is_running()
+        training_running = self.is_training_running()
+        if pipeline_running or training_running:
+            if pipeline_running:
+                title = "正在处理"
+                text = "还有视频在处理，确定退出吗？（当前任务会被中断）"
+            else:
+                title = "正在训练"
+                text = "模型训练还在进行，确定退出吗？（训练会被中断）"
             answer = QMessageBox.question(
-                self, "正在处理",
-                "还有视频在处理，确定退出吗？（当前任务会被中断）",
+                self, title, text,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -219,7 +232,12 @@ class MainWindow(StartPageMixin, TasksPageMixin, SettingsPageMixin, QMainWindow)
                 event.ignore()
                 return
             self._closing = True
-            self.worker.cancel()
+            if pipeline_running:
+                self.worker.cancel()
+            if self.train_worker.is_running():
+                self._train_cancel_requested = True
+                self.train_worker.cancel()
+                self.train_worker.wait(5000)
         if self._preview_thread is not None and self._preview_thread.isRunning():
             self._preview_thread.wait(5000)
         if self._merge_thread is not None and self._merge_thread.isRunning():

@@ -815,6 +815,11 @@ class TaskDetailPageMixin:
     def _resume_task(self) -> None:
         if self.worker.is_running() or self._detail_task_path is None:
             return
+        if self.is_training_running():
+            QMessageBox.information(
+                self, "正在训练", "模型训练进行中，等训练完成或取消后再开始任务。"
+            )
+            return
         task = self._task_by_path.get(self._detail_task_path)
         if task is None:
             return

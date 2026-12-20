@@ -59,6 +59,15 @@ def main(argv=None) -> int:
 
         return worker_main(argv[index + 1])
 
+    if "--train" in argv:
+        index = argv.index("--train")
+        if index + 1 >= len(argv):
+            print("--train 需要 job.json 路径", file=sys.stderr)
+            return 2
+        from codes.pipeline.train_action import main as train_main
+
+        return train_main(argv[index + 1])
+
     if "--check-deps" in argv:
         return check_deps()
 

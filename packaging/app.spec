@@ -15,6 +15,7 @@ hiddenimports = collect_submodules("ultralytics")
 hiddenimports += [
     "codes.pipeline.runner",
     "codes.pipeline.worker",
+    "codes.pipeline.train_action",
     "codes.pipeline.errors",
     "codes.pipeline.visualize",
     "codes.ui.window",

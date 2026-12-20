@@ -17,7 +17,7 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 class _Emitter:
     """把事件写成 JSONL 给界面轮询，同时把日志行直接追加进任务日志文件。"""
 
-    def __init__(self, events_path: Path, log_path: Path) -> None:
+    def __init__(self, events_path: Path, log_path: Path, title: str = "任务") -> None:
         events_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -25,7 +25,7 @@ class _Emitter:
         self._log = log_path.open("a", encoding="utf-8", newline="\n", buffering=1)
         # 走 log() 而不是 write_log()：这样分隔行也会作为事件发给界面，
         # 界面实时显示的内容和日志文件保持一致。
-        self.log(f"===== 任务开始 {time.strftime('%Y-%m-%d %H:%M:%S')} =====")
+        self.log(f"===== {title}开始 {time.strftime('%Y-%m-%d %H:%M:%S')} =====")
 
     def emit(self, payload: dict) -> None:
         line = json.dumps(payload, ensure_ascii=False, default=str)

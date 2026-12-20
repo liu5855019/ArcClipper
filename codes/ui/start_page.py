@@ -597,6 +597,7 @@ class StartPageMixin:
 
     def _update_actions(self) -> None:
         running = self.worker.is_running()
+        training = self.is_training_running()
         has_video = self._video is not None and self._video.is_file()
         step = self.start_stack.currentIndex() if hasattr(self, "start_stack") else 0
         editing = self._edit_task_path is not None
@@ -606,7 +607,7 @@ class StartPageMixin:
         self.cancel_btn.setEnabled(not running and editing)
         self.cancel_video_btn.setEnabled(not running and editing)
         self.start_btn.setEnabled(
-            not running and has_video and self._env_ok and step == 1
+            not running and not training and has_video and self._env_ok and step == 1
             and not self._roi_problems
         )
         if hasattr(self, "create_task_btn"):
@@ -627,7 +628,7 @@ class StartPageMixin:
         detail_status = str((detail_task or {}).get("status") or "")
         # 已完成的任务也允许点「开始任务」：产物被删/要重合成时靠它补跑，缓存命中时几乎不耗时。
         resumable = detail_task is not None and detail_status != task_store.STATUS_RUNNING
-        self.detail_start_btn.setEnabled(not running and resumable)
+        self.detail_start_btn.setEnabled(not running and not training and resumable)
         self.detail_edit_btn.setEnabled(not running and detail_task is not None)
         self.detail_cancel_btn.setEnabled(
             running and self._detail_task_path is not None
@@ -639,8 +640,12 @@ class StartPageMixin:
             self.segment_delete_btn.setEnabled(not running and self._segment_selected is not None)
         if hasattr(self, "_refresh_export_buttons"):
             self._refresh_export_buttons()
+        if hasattr(self, "_update_train_actions"):
+            self._update_train_actions()
 
         tips = []
+        if training:
+            tips.append("模型训练进行中，等训练完成或取消后再开始任务。")
         if has_video and self._roi_problems:
             tips.append("选区错误：" + "；".join(self._roi_problems))
         if not self._env_ok and has_video:
@@ -652,6 +657,11 @@ class StartPageMixin:
     # ==================================================================
     def _start_run(self) -> None:
         if self.worker.is_running():
+            return
+        if self.is_training_running():
+            QMessageBox.information(
+                self, "正在训练", "模型训练进行中，等训练完成或取消后再开始任务。"
+            )
             return
         self._refresh_env()
         if not self._env_ok:

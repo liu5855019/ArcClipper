@@ -69,6 +69,11 @@ class TasksPageMixin(TaskListPageMixin, TaskDetailPageMixin, SegmentEditorPageMi
         self.progress.setRange(0, value)
 
     def _launch_task(self, cfg: PipelineConfig, task: dict, *, go_list: bool) -> None:
+        if self.is_training_running():
+            QMessageBox.information(
+                self, "正在训练", "模型训练进行中，等训练完成或取消后再开始任务。"
+            )
+            return
         work = Path(cfg.work_dir)
         run_dir = work / ".run"
         run_dir.mkdir(parents=True, exist_ok=True)

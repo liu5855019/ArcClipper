@@ -39,14 +39,21 @@ class PipelineProcess(QObject):
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
-    def start(self, job_path: Path, events_path: Path, bootstrap_path: Path, cwd: Path) -> None:
+    def start(
+        self,
+        job_path: Path,
+        events_path: Path,
+        bootstrap_path: Path,
+        cwd: Path,
+        mode: str = "worker",
+    ) -> None:
         self._events_path = Path(events_path)
         self._bootstrap_path = Path(bootstrap_path)
         self._offset = 0
         self._buf = b""
 
         self._bootstrap_handle = self._bootstrap_path.open("wb")
-        cmd = self._command(job_path)
+        cmd = self._command(job_path, mode)
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
@@ -81,6 +88,14 @@ class PipelineProcess(QObject):
         else:
             self._proc.terminate()
 
+    def wait(self, timeout_ms: int = 5000) -> None:
+        if self._proc is None:
+            return
+        try:
+            self._proc.wait(timeout=max(0.0, timeout_ms / 1000.0))
+        except subprocess.TimeoutExpired:
+            pass
+
     def bootstrap_tail(self, lines: int = 20) -> str:
         if not self._bootstrap_path or not self._bootstrap_path.is_file():
             return ""
@@ -91,15 +106,17 @@ class PipelineProcess(QObject):
         return "\n".join(text.splitlines()[-lines:])
 
     # ------------------------------------------------------------------
-    def _command(self, job_path: Path) -> list[str]:
+    def _command(self, job_path: Path, mode: str = "worker") -> list[str]:
+        flag = f"--{mode}"
         if is_frozen():
-            return [sys.executable, "--worker", str(job_path)]
+            return [sys.executable, flag, str(job_path)]
         # 源码模式直接跑 main.py：脚本所在目录会自动成为 sys.path[0]，
         # 不依赖 `-m` / PYTHONPATH 解析，换哪个解释器启动都找得到 codes 包。
         entry = project_root() / "main.py"
         if entry.is_file():
-            return [sys.executable, str(entry), "--worker", str(job_path)]
-        return [sys.executable, "-m", "codes.pipeline.worker", str(job_path)]
+            return [sys.executable, str(entry), flag, str(job_path)]
+        module = "codes.pipeline.worker" if mode == "worker" else "codes.pipeline.train_action"
+        return [sys.executable, "-m", module, str(job_path)]
 
     def _write_bootstrap_header(self, cmd: list[str], env: dict, cwd: Path) -> None:
         """把启动参数写进 bootstrap.log 开头。
