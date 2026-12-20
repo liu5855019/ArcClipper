@@ -4,7 +4,8 @@
 #
 # 用法: python -m codes.pipeline.train_action <job.json>
 # job.json 字段:
-#   datasets, run_dir, events, log, model, epochs, imgsz, batch, device, val_ratio, seed
+#   datasets, run_dir, events, log, model, epochs, imgsz, batch, lr0,
+#   patience, workers, cos_lr, device, val_ratio, seed
 #
 # 本模块顶层不 import torch / ultralytics，界面可以导入 scan_datasets / plan_split
 # 做数据集预览，而不会在界面线程加载训练框架。
@@ -23,16 +24,36 @@ from pathlib import Path
 from typing import Any
 
 from .export_dataset import ACTION_ZH, ACTIONS, IMAGE_SUFFIXES
-from .paths import default_action_model
+from .paths import default_train_base_model
 from .worker import _Emitter, _Redirect, _WorkerHooks
 
 DEFAULT_VAL_RATIO = 0.2
 DEFAULT_EPOCHS = 100
 DEFAULT_IMGSZ = 640
 DEFAULT_BATCH = 8
+DEFAULT_LR0 = 0.005
 DEFAULT_PATIENCE = 30
+DEFAULT_WORKERS = 2
+DEFAULT_COS_LR = True
+# 显式指定 AdamW，避免 optimizer=auto 覆盖 run.py 里的 lr0=0.005。
+OPTIMIZER = "AdamW"
 MIN_TOTAL_IMAGES = 4
 MIN_CLASS_IMAGES = 2
+# 分类数据增强预设：参考 run.py，使用 randaugment、受限缩放/旋转，关闭擦除和上下翻转。
+AUGMENT_PRESET = {
+    "auto_augment": "randaugment",
+    "translate": 0.1,
+    "scale": 0.2,
+    "erasing": 0.0,
+    "degrees": 5,
+    "shear": 1,
+    "perspective": 0.0,
+    "fliplr": 0.5,
+    "flipud": 0.0,
+    "hsv_h": 0.015,
+    "hsv_s": 0.7,
+    "hsv_v": 0.4,
+}
 
 
 # ======================================================================
@@ -633,8 +654,34 @@ def train_model(
     epochs = max(1, min(1000, int(job.get("epochs") or DEFAULT_EPOCHS)))
     imgsz = max(160, min(1920, int(job.get("imgsz") or DEFAULT_IMGSZ)))
     batch = max(1, min(512, int(job.get("batch") or DEFAULT_BATCH)))
+    try:
+        lr0 = float(job.get("lr0") if job.get("lr0") is not None else DEFAULT_LR0)
+    except (TypeError, ValueError):
+        lr0 = DEFAULT_LR0
+    if lr0 <= 0:
+        lr0 = DEFAULT_LR0
+    lr0 = min(lr0, 1.0)
+    try:
+        patience = int(
+            job.get("patience") if job.get("patience") is not None else DEFAULT_PATIENCE
+        )
+    except (TypeError, ValueError):
+        patience = DEFAULT_PATIENCE
+    patience = max(0, min(1000, patience))
+    try:
+        workers = int(
+            job.get("workers") if job.get("workers") is not None else DEFAULT_WORKERS
+        )
+    except (TypeError, ValueError):
+        workers = DEFAULT_WORKERS
+    workers = max(0, min(32, workers))
+    raw_cos_lr = job.get("cos_lr", DEFAULT_COS_LR)
+    if isinstance(raw_cos_lr, str):
+        cos_lr = raw_cos_lr.strip().lower() not in {"0", "false", "no", "off", ""}
+    else:
+        cos_lr = bool(raw_cos_lr)
     seed = int(plan.get("seed") or 0)
-    model_path = Path(job.get("model") or default_action_model())
+    model_path = Path(job.get("model") or default_train_base_model())
     if not model_path.is_file():
         raise RuntimeError(f"基础模型不存在：{model_path}")
 
@@ -669,8 +716,12 @@ def train_model(
         emitter.log(f"使用设备：CPU · torch {torch.__version__}")
     emitter.log(f"基础模型：{model_path}")
     emitter.log(
-        f"开始训练：epochs={epochs} imgsz={imgsz} batch={batch} "
+        f"开始训练：epochs={epochs} imgsz={imgsz} batch={batch} optimizer={OPTIMIZER} "
+        f"lr0={lr0:g} patience={patience} workers={workers} cos_lr={cos_lr} "
         f"输出={Path(job['run_dir']) / 'train'} · 设备={device}"
+    )
+    emitter.log(
+        "数据增强：" + " ".join(f"{key}={value}" for key, value in AUGMENT_PRESET.items())
     )
 
     model = YOLO(str(model_path))
@@ -679,19 +730,29 @@ def train_model(
         emitter.log(f"训练类别：{', '.join(target_classes)}")
         head_info = _remap_classifier_head(model.model, target_classes)
         if head_info["changed"]:
-            message = (
-                f"基础模型分类头按类别名称复用 {len(head_info['matched'])}/{len(target_classes)} 行"
-            )
-            if head_info["added"]:
-                message += f"，新增类别 {', '.join(head_info['added'])} 随机初始化"
-            dropped = [
-                name for name in head_info["source"].values()
-                if name.strip().lower() not in {
-                    item.strip().lower() for item in target_classes
-                }
-            ]
-            if dropped:
-                message += f"，移除类别 {', '.join(dropped)}"
+            source_count = len(head_info["source"])
+            matched_count = len(head_info["matched"])
+            if matched_count:
+                message = (
+                    f"基础模型分类头按类别名称复用 {matched_count}/{len(target_classes)} 行"
+                )
+                if head_info["added"]:
+                    message += f"，新增类别 {', '.join(head_info['added'])} 随机初始化"
+                dropped = [
+                    name for name in head_info["source"].values()
+                    if name.strip().lower() not in {
+                        item.strip().lower() for item in target_classes
+                    }
+                ]
+                if dropped:
+                    message += f"，移除类别 {', '.join(dropped)}"
+            else:
+                # 例如从 yolo26n-cls.pt 的 1000 类 ImageNet 分类头开始微调：
+                # 类别名没有交集，直接按训练类别重建分类头，不展开旧类别列表。
+                message = (
+                    f"基础模型分类头 {source_count} 类与训练类别不匹配，"
+                    f"已按训练类别重建 {len(target_classes)} 类分类头并随机初始化"
+                )
             emitter.log(message)
         elif not head_info["supported"]:
             emitter.log(
@@ -761,13 +822,14 @@ def train_model(
         imgsz=imgsz,
         batch=batch,
         device=device,
-        workers=0,
+        workers=workers,
         project=str(job["run_dir"]),
         name="train",
         exist_ok=True,
         pretrained=True,
-        optimizer="auto",
-        patience=DEFAULT_PATIENCE,
+        optimizer=OPTIMIZER,
+        lr0=lr0,
+        patience=patience,
         seed=seed,
         deterministic=True,
         plots=True,
@@ -775,7 +837,8 @@ def train_model(
         cache=False,
         val=True,
         save=True,
-        cos_lr=True,
+        cos_lr=cos_lr,
+        **AUGMENT_PRESET,
     )
 
     trainer = model.trainer
@@ -809,6 +872,12 @@ def train_model(
             "batch": batch,
             "device": device,
             "model": str(model_path),
+            "optimizer": OPTIMIZER,
+            "lr0": lr0,
+            "patience": patience,
+            "workers": workers,
+            "cos_lr": cos_lr,
+            "augment": dict(AUGMENT_PRESET),
         },
         "elapsed": elapsed,
     }

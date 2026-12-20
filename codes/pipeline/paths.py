@@ -46,6 +46,11 @@ def default_action_model() -> Path:
     return default_model_dir() / "player_action.pt"
 
 
+def default_train_base_model() -> Path:
+    """训练动作分类模型的预训练起点（推理仍使用 player_action.pt）。"""
+    return default_model_dir() / "yolo26n-cls.pt"
+
+
 def bundled_ffmpeg_dir() -> Path | None:
     """返回随程序携带的 ffmpeg 目录（含 ffmpeg.exe / ffprobe.exe），没有则 None。
 

@@ -13,6 +13,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QGridLayout,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -32,12 +34,16 @@ from PySide6.QtWidgets import (
 
 from codes.pipeline import task as task_store
 from codes.pipeline.export_dataset import ACTION_ZH, ACTIONS
-from codes.pipeline.paths import default_action_model
+from codes.pipeline.paths import default_train_base_model
 from codes.pipeline.train_action import (
     DEFAULT_BATCH,
+    DEFAULT_COS_LR,
     DEFAULT_EPOCHS,
     DEFAULT_IMGSZ,
+    DEFAULT_LR0,
+    DEFAULT_PATIENCE,
     DEFAULT_VAL_RATIO,
+    DEFAULT_WORKERS,
     new_run_dir,
     plan_problem,
     plan_split,
@@ -117,6 +123,9 @@ class TrainPageMixin:
         self.train_dir_label = QLabel("")
         self.train_dir_label.setStyleSheet("color:#6e7781;")
         self.train_dir_label.setWordWrap(True)
+        self.train_dir_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.train_dir_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         top.addWidget(self.train_dir_label, 1)
         self.train_select_all_btn = QPushButton("全选可用")
@@ -145,13 +154,18 @@ class TrainPageMixin:
         self.train_table.setColumnWidth(0, 44)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self.train_table.setColumnWidth(3, 420)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        header.setToolTip("拖动表头分隔线可以调整「类别分布」列的宽度。")
         self.train_table.itemChanged.connect(self._on_train_item_changed)
         layout.addWidget(self.train_table, 1)
 
         self.train_preview = QLabel("")
         self.train_preview.setWordWrap(True)
+        self.train_preview.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.train_preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.train_preview.setStyleSheet("color:#57606a;")
         layout.addWidget(self.train_preview)
@@ -206,6 +220,28 @@ class TrainPageMixin:
         self.train_batch.setValue(DEFAULT_BATCH)
         self.train_batch.setToolTip("批大小；显存/内存不足时调小。")
 
+        self.train_lr0 = QDoubleSpinBox()
+        self.train_lr0.setDecimals(4)
+        self.train_lr0.setRange(0.0001, 1.0)
+        self.train_lr0.setSingleStep(0.001)
+        self.train_lr0.setValue(DEFAULT_LR0)
+        self.train_lr0.setKeyboardTracking(False)
+        self.train_lr0.setToolTip("初始学习率（参考 run.py 为 0.005）。")
+
+        self.train_patience = QSpinBox()
+        self.train_patience.setRange(0, 1000)
+        self.train_patience.setValue(DEFAULT_PATIENCE)
+        self.train_patience.setToolTip("连续多少轮验证指标没有提升就提前停止；0 表示不早停。")
+
+        self.train_workers = QSpinBox()
+        self.train_workers.setRange(0, 32)
+        self.train_workers.setValue(DEFAULT_WORKERS)
+        self.train_workers.setToolTip("数据加载线程数；Windows 下如遇问题可调为 0。")
+
+        self.train_cos_lr = QCheckBox("开启")
+        self.train_cos_lr.setChecked(DEFAULT_COS_LR)
+        self.train_cos_lr.setToolTip("开启余弦学习率衰减，让后期训练更稳定。")
+
         self.train_val_ratio = QDoubleSpinBox()
         self.train_val_ratio.setDecimals(2)
         self.train_val_ratio.setRange(0.01, 0.90)
@@ -235,9 +271,13 @@ class TrainPageMixin:
             ("训练轮数", self.train_epochs, 0, 0),
             ("图像尺寸", self.train_imgsz, 0, 1),
             ("批大小", self.train_batch, 1, 0),
-            ("验证比例", self.train_val_ratio, 1, 1),
-            ("随机种子", self.train_seed, 2, 0),
-            ("设备", self.train_device, 2, 1),
+            ("学习率 lr0", self.train_lr0, 1, 1),
+            ("早停耐心", self.train_patience, 2, 0),
+            ("工作线程", self.train_workers, 2, 1),
+            ("验证比例", self.train_val_ratio, 3, 0),
+            ("随机种子", self.train_seed, 3, 1),
+            ("设备", self.train_device, 4, 0),
+            ("余弦学习率", self.train_cos_lr, 4, 1),
         ]
         for label_text, widget, row, col in fields:
             grid.addWidget(QLabel(label_text), row, col * 2)
@@ -245,22 +285,36 @@ class TrainPageMixin:
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
 
-        grid.addWidget(QLabel("基础模型"), 3, 0)
-        self.train_model_label = QLabel(str(default_action_model()))
+        grid.addWidget(QLabel("基础模型"), 5, 0)
+        self.train_model_label = QLabel(str(default_train_base_model()))
         self.train_model_label.setWordWrap(True)
+        self.train_model_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.train_model_label.setStyleSheet("color:#57606a;")
         self.train_model_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         self.train_model_label.setToolTip(
-            "固定使用默认动作模型作为起点；训练结果只输出到训练目录，不会覆盖这个文件。"
+            f"{default_train_base_model()}\n"
+            "固定使用 yolo26n-cls.pt 作为训练起点；训练结果只输出到训练目录，"
+            "不会覆盖 models/player_action.pt。"
         )
-        grid.addWidget(self.train_model_label, 3, 1, 1, 3)
+        grid.addWidget(self.train_model_label, 5, 1, 1, 3)
 
-        note = QLabel("模型固定使用默认动作模型，不可修改；训练只输出 best.pt。")
+        note = QLabel(
+            "基础模型固定为 yolo26n-cls.pt，不可修改；训练只输出 best.pt。"
+            "优化器固定 AdamW；数据增强固定为 run.py 预设。"
+        )
         note.setStyleSheet("color:#8c959f; font-size:11px;")
         note.setWordWrap(True)
-        grid.addWidget(note, 4, 0, 1, 4)
+        note.setToolTip(
+            "优化器：AdamW（使学习率 lr0 生效）\n"
+            "数据增强：randaugment，translate 0.1，scale 0.2，degrees 5°，"
+            "shear 1，erasing 0，perspective 0，fliplr 0.5，flipud 0，"
+            "hsv_h 0.015，hsv_s 0.7，hsv_v 0.4"
+        )
+        grid.addWidget(note, 6, 0, 1, 4)
         return box
 
     def _build_train_result_box(self) -> QGroupBox:
@@ -270,6 +324,9 @@ class TrainPageMixin:
             "训练完成后在这里显示 best.pt 路径；需要时手动复制到 models/player_action.pt。"
         )
         self.train_result_label.setWordWrap(True)
+        self.train_result_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.train_result_label.setStyleSheet("color:#57606a;")
         self.train_result_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
@@ -294,6 +351,9 @@ class TrainPageMixin:
         self.train_log_path_label = QLabel("")
         self.train_log_path_label.setStyleSheet("color:#8c959f; font-size:11px;")
         self.train_log_path_label.setWordWrap(True)
+        self.train_log_path_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         layout.addWidget(self.train_log_path_label)
         self.train_log = QPlainTextEdit()
         self.train_log.setReadOnly(True)
@@ -560,6 +620,10 @@ class TrainPageMixin:
             self.train_epochs,
             self.train_imgsz,
             self.train_batch,
+            self.train_lr0,
+            self.train_patience,
+            self.train_workers,
+            self.train_cos_lr,
             self.train_val_ratio,
             self.train_seed,
             self.train_device,
@@ -612,9 +676,9 @@ class TrainPageMixin:
             QMessageBox.warning(self, "无法开始训练", problem)
             return
 
-        model_path = default_action_model()
+        model_path = default_train_base_model()
         if not model_path.is_file():
-            QMessageBox.warning(self, "缺少基础模型", f"找不到动作模型：\n{model_path}")
+            QMessageBox.warning(self, "缺少基础模型", f"找不到基础模型：\n{model_path}")
             return
 
         run_dir = new_run_dir(self._train_root_dir())
@@ -637,6 +701,10 @@ class TrainPageMixin:
             "epochs": int(self.train_epochs.value()),
             "imgsz": int(self.train_imgsz.value()),
             "batch": int(self.train_batch.value()),
+            "lr0": float(self.train_lr0.value()),
+            "patience": int(self.train_patience.value()),
+            "workers": int(self.train_workers.value()),
+            "cos_lr": bool(self.train_cos_lr.isChecked()),
             "device": str(self.train_device.currentData()),
             "val_ratio": float(self.train_val_ratio.value()),
             "seed": int(self.train_seed.value()),
