@@ -9,8 +9,8 @@
 #   python -m codes.pipeline.train_action <job.json>
 #   python -m codes.pipeline.train_action --prepare <prepare_job.json>
 # 训练 job.json 字段:
-#   dataset_dir, run_dir, events, log, model, epochs, imgsz, batch, lr0,
-#   patience, workers, cos_lr, device
+#   dataset_dir, run_dir, events, log, model, epochs, imgsz, batch, accumulate,
+#   lr0, patience, workers, cos_lr, device
 # 整理 job.json 字段:
 #   output_root, validation_videos, events, log
 #
@@ -37,8 +37,9 @@ from .paths import default_train_base_model
 from .worker import _Emitter, _Redirect, _WorkerHooks
 
 DEFAULT_EPOCHS = 100
-DEFAULT_IMGSZ = 640
-DEFAULT_BATCH = 8
+DEFAULT_IMGSZ = 320
+DEFAULT_BATCH = 16
+DEFAULT_ACCUMULATE = 2
 DEFAULT_LR0 = 0.001
 DEFAULT_PATIENCE = 30
 DEFAULT_WORKERS = 2
@@ -1162,6 +1163,18 @@ def train_model(
     imgsz = max(160, min(1920, int(job.get("imgsz") or DEFAULT_IMGSZ)))
     batch = max(1, min(512, int(job.get("batch") or DEFAULT_BATCH)))
     try:
+        accumulate = int(
+            job.get("accumulate")
+            if job.get("accumulate") is not None
+            else DEFAULT_ACCUMULATE
+        )
+    except (TypeError, ValueError):
+        accumulate = DEFAULT_ACCUMULATE
+    accumulate = max(1, min(64, accumulate))
+    # Ultralytics 通过 nominal batch size (nbs) 控制梯度累积：
+    # 内部 accumulate = round(nbs / batch)，这里让有效批大小 = batch * accumulate。
+    nbs = batch * accumulate
+    try:
         lr0 = float(job.get("lr0") if job.get("lr0") is not None else DEFAULT_LR0)
     except (TypeError, ValueError):
         lr0 = DEFAULT_LR0
@@ -1222,7 +1235,8 @@ def train_model(
         emitter.log(f"使用设备：CPU · torch {torch.__version__}")
     emitter.log(f"基础模型：{model_path}")
     emitter.log(
-        f"开始训练：epochs={epochs} imgsz={imgsz} batch={batch} optimizer={OPTIMIZER} "
+        f"开始训练：epochs={epochs} imgsz={imgsz} batch={batch} "
+        f"accumulate={accumulate} nbs={nbs} optimizer={OPTIMIZER} "
         f"lr0={lr0:g} patience={patience} workers={workers} cos_lr={cos_lr} "
         f"输出={Path(job['run_dir']) / 'train'} · 设备={device}"
     )
@@ -1333,6 +1347,7 @@ def train_model(
         epochs=epochs,
         imgsz=imgsz,
         batch=batch,
+        nbs=nbs,
         device=device,
         workers=workers,
         project=str(job["run_dir"]),
@@ -1384,6 +1399,8 @@ def train_model(
             "epochs": epochs,
             "imgsz": imgsz,
             "batch": batch,
+            "accumulate": accumulate,
+            "nbs": nbs,
             "device": device,
             "model": str(model_path),
             "optimizer": OPTIMIZER,
@@ -1561,6 +1578,7 @@ def main(job_path: str) -> int:
             "epochs": int(job.get("epochs") or DEFAULT_EPOCHS),
             "imgsz": int(job.get("imgsz") or DEFAULT_IMGSZ),
             "batch": int(job.get("batch") or DEFAULT_BATCH),
+            "accumulate": int(job.get("accumulate") or DEFAULT_ACCUMULATE),
             "device": str(job.get("device") or "auto"),
         })
 

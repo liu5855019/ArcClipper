@@ -41,6 +41,7 @@ from codes.pipeline import task as task_store
 from codes.pipeline.export_dataset import ACTION_ZH, ACTIONS
 from codes.pipeline.paths import default_train_base_model
 from codes.pipeline.train_action import (
+    DEFAULT_ACCUMULATE,
     DEFAULT_BATCH,
     DEFAULT_COS_LR,
     DEFAULT_EPOCHS,
@@ -355,7 +356,16 @@ class TrainPageMixin:
         self.train_batch = QSpinBox()
         self.train_batch.setRange(1, 512)
         self.train_batch.setValue(DEFAULT_BATCH)
-        self.train_batch.setToolTip("批大小；显存/内存不足时调小。")
+        self.train_batch.setToolTip(
+            "批大小；与梯度累积相乘得到有效批大小；显存/内存不足时调小。"
+        )
+
+        self.train_accumulate = QSpinBox()
+        self.train_accumulate.setRange(1, 64)
+        self.train_accumulate.setValue(DEFAULT_ACCUMULATE)
+        self.train_accumulate.setToolTip(
+            "梯度累积步数；有效批大小 = 批大小 × 梯度累积（默认 16 × 2 = 32）。"
+        )
 
         self.train_lr0 = QDoubleSpinBox()
         self.train_lr0.setDecimals(4)
@@ -396,6 +406,7 @@ class TrainPageMixin:
             ("工作线程", self.train_workers, 2, 1),
             ("设备", self.train_device, 3, 0),
             ("余弦学习率", self.train_cos_lr, 3, 1),
+            ("梯度累积", self.train_accumulate, 4, 0),
         ]
         for label_text, widget, row, col in fields:
             grid.addWidget(QLabel(label_text), row, col * 2)
@@ -403,7 +414,7 @@ class TrainPageMixin:
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
 
-        grid.addWidget(QLabel("基础模型"), 4, 0)
+        grid.addWidget(QLabel("基础模型"), 5, 0)
         self.train_model_label = QLabel(str(default_train_base_model()))
         self.train_model_label.setWordWrap(True)
         self.train_model_label.setSizePolicy(
@@ -418,7 +429,7 @@ class TrainPageMixin:
             "固定使用 yolo26n-cls.pt 作为训练起点；训练结果只输出到训练目录，"
             "不会覆盖 models/player_action.pt。"
         )
-        grid.addWidget(self.train_model_label, 4, 1, 1, 3)
+        grid.addWidget(self.train_model_label, 5, 1, 1, 3)
 
         note = QLabel(
             "基础模型固定为 yolo26n-cls.pt，不可修改；训练只输出 best.pt。"
@@ -432,7 +443,7 @@ class TrainPageMixin:
             "shear 1，erasing 0，perspective 0，fliplr 0.5，flipud 0，"
             "hsv_h 0.015，hsv_s 0.7，hsv_v 0.4"
         )
-        grid.addWidget(note, 5, 0, 1, 4)
+        grid.addWidget(note, 6, 0, 1, 4)
         return box
 
     def _build_train_result_box(self) -> QGroupBox:
@@ -875,6 +886,7 @@ class TrainPageMixin:
             self.train_epochs,
             self.train_imgsz,
             self.train_batch,
+            self.train_accumulate,
             self.train_lr0,
             self.train_patience,
             self.train_workers,
@@ -1117,6 +1129,7 @@ class TrainPageMixin:
             "epochs": int(self.train_epochs.value()),
             "imgsz": int(self.train_imgsz.value()),
             "batch": int(self.train_batch.value()),
+            "accumulate": int(self.train_accumulate.value()),
             "lr0": float(self.train_lr0.value()),
             "patience": int(self.train_patience.value()),
             "workers": int(self.train_workers.value()),
