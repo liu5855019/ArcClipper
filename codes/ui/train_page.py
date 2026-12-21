@@ -55,6 +55,7 @@ from codes.pipeline.train_action import (
     plan_problem,
     plan_split,
     prepared_dataset_dir,
+    resample_lines,
     scan_datasets,
 )
 from codes.ui.common import STATUS_COLORS, _fmt_duration, _page_header
@@ -63,11 +64,13 @@ from codes.ui.worker_client import PipelineProcess
 
 def _format_counts(counts: dict | None) -> str:
     counts = counts or {}
+    total = sum(int(value or 0) for value in counts.values())
     parts = []
     for action in ACTIONS:
         count = int(counts.get(action) or 0)
         if count > 0:
-            parts.append(f"{ACTION_ZH.get(action, action)} {count}")
+            percent = f"{count * 100.0 / total:.1f}%" if total > 0 else "0.0%"
+            parts.append(f"{ACTION_ZH.get(action, action)} {count}（{percent}）")
     return " · ".join(parts) if parts else "无"
 
 
@@ -200,6 +203,28 @@ class TrainPageMixin:
         self.train_preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.train_preview.setStyleSheet("color:#57606a;")
         layout.addWidget(self.train_preview)
+
+        ratio_row = QHBoxLayout()
+        self.train_play_ratio = QCheckBox("按打球比例生成数据集")
+        self.train_play_ratio.setChecked(False)
+        self.train_play_ratio.setToolTip(
+            "勾选后分别缩减训练集和验证集：各自以本划分里全部『打球』图片占 25% 为基准"
+            "推算目标总量，各类配额按推荐比例（发球 11%、捡球 13%、打球 25%、"
+            "准备打球 18%、站立 18%、其他 15%）计算；只删除超过配额的多数类，"
+            "不复制少数类。\n"
+            "删除时按来源数据集数量占比分层分配保留名额，再在每个来源数据集内用固定"
+            "随机种子抽样；datasets 里的源图片不会被删除。"
+        )
+        self.train_play_ratio.toggled.connect(self._on_play_ratio_toggled)
+        ratio_row.addWidget(self.train_play_ratio)
+        ratio_note = QLabel("训练集和验证集都保留全部打球，只删各自超标的多数类")
+        ratio_note.setStyleSheet("color:#8c959f; font-size:11px;")
+        ratio_note.setWordWrap(True)
+        ratio_note.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        ratio_row.addWidget(ratio_note, 1)
+        layout.addLayout(ratio_row)
 
         bottom = QHBoxLayout()
         note = QLabel(
@@ -338,7 +363,9 @@ class TrainPageMixin:
         self.train_lr0.setSingleStep(0.001)
         self.train_lr0.setValue(DEFAULT_LR0)
         self.train_lr0.setKeyboardTracking(False)
-        self.train_lr0.setToolTip("初始学习率（参考 run.py 为 0.005）。")
+        self.train_lr0.setToolTip(
+            "初始学习率；默认 0.001，对齐 run.py 在 optimizer=auto 下的实际生效学习率。"
+        )
 
         self.train_patience = QSpinBox()
         self.train_patience.setRange(0, 1000)
@@ -400,7 +427,7 @@ class TrainPageMixin:
         note.setStyleSheet("color:#8c959f; font-size:11px;")
         note.setWordWrap(True)
         note.setToolTip(
-            "优化器：AdamW（使学习率 lr0 生效）\n"
+            "优化器：AdamW（使学习率 lr0 生效；参考 run.py 实际有效学习率约 0.0011）\n"
             "数据增强：randaugment，translate 0.1，scale 0.2，degrees 5°，"
             "shear 1，erasing 0，perspective 0，fliplr 0.5，flipud 0，"
             "hsv_h 0.015，hsv_s 0.7，hsv_v 0.4"
@@ -465,6 +492,15 @@ class TrainPageMixin:
 
     def _usable_train_datasets(self) -> list[dict]:
         return [dataset for dataset in self._train_datasets if dataset.get("usable")]
+
+    def _play_ratio_enabled(self) -> bool:
+        checkbox = getattr(self, "train_play_ratio", None)
+        return bool(checkbox is not None and checkbox.isChecked())
+
+    def _on_play_ratio_toggled(self, _checked: bool) -> None:
+        if self.is_training_running():
+            return
+        self._update_train_preview()
 
     def _selected_validation_paths(self) -> set[str]:
         if not hasattr(self, "train_table"):
@@ -642,7 +678,11 @@ class TrainPageMixin:
             return
 
         try:
-            plan = plan_split(usable, validation_paths=self._selected_validation_paths())
+            plan = plan_split(
+                usable,
+                validation_paths=self._selected_validation_paths(),
+                by_play_ratio=self._play_ratio_enabled(),
+            )
         except Exception as exc:  # noqa: BLE001 - 预览不应让界面崩掉
             self._train_plan = None
             self.train_preview.setText(f"划分预览失败：{exc}")
@@ -686,6 +726,7 @@ class TrainPageMixin:
         )
         lines.append(f"训练集：{_format_counts(train_counts)}")
         lines.append(f"验证集：{_format_counts(val_counts)}")
+        lines.extend(resample_lines(plan.get("resample")))
         for warning in plan.get("warnings") or []:
             lines.append(f"提示：{warning}")
         problem = plan_problem(plan)
@@ -739,6 +780,7 @@ class TrainPageMixin:
             val_total = sum(int(value or 0) for value in val_counts.values())
             lines.append(f"训练集 {train_total} 张：{_format_counts(train_counts)}")
             lines.append(f"验证集 {val_total} 张：{_format_counts(val_counts)}")
+            lines.extend(resample_lines(meta.get("resample")))
             if meta.get("warnings"):
                 lines.append("提示：" + "；".join(str(item) for item in meta["warnings"]))
             self.train_prepared_summary.setText("\n".join(lines))
@@ -827,6 +869,7 @@ class TrainPageMixin:
         can_pick = enabled and len(usable) > 1 and not prepared
         self.train_select_all_btn.setEnabled(can_pick)
         self.train_clear_btn.setEnabled(can_pick)
+        self.train_play_ratio.setEnabled(enabled and not prepared)
         self.train_table.setEnabled(enabled and not prepared)
         for widget in (
             self.train_epochs,
@@ -886,7 +929,12 @@ class TrainPageMixin:
             QMessageBox.information(self, "没有可用数据集", "没有找到可训练的数据集。")
             return
 
-        plan = plan_split(usable, validation_paths=self._selected_validation_paths())
+        by_play_ratio = self._play_ratio_enabled()
+        plan = plan_split(
+            usable,
+            validation_paths=self._selected_validation_paths(),
+            by_play_ratio=by_play_ratio,
+        )
         problem = plan_problem(plan)
         if problem:
             QMessageBox.warning(self, "无法生成训练数据集", problem)
@@ -911,6 +959,7 @@ class TrainPageMixin:
             "validation_videos": [
                 str(Path(path).resolve()) for path in (plan.get("validation_videos") or [])
             ],
+            "by_play_ratio": by_play_ratio,
             "events": str(events_path),
             "log": str(log_path),
         }

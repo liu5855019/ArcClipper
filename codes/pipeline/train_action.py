@@ -28,21 +28,23 @@ import shutil
 import sys
 import time
 import traceback
+import zlib
 from pathlib import Path
 from typing import Any
 
-from .export_dataset import ACTION_ZH, ACTIONS, IMAGE_SUFFIXES
+from .export_dataset import ACTION_ZH, ACTIONS, IMAGE_SUFFIXES, RECOMMENDED_RATIOS
 from .paths import default_train_base_model
 from .worker import _Emitter, _Redirect, _WorkerHooks
 
 DEFAULT_EPOCHS = 100
 DEFAULT_IMGSZ = 640
 DEFAULT_BATCH = 8
-DEFAULT_LR0 = 0.005
+DEFAULT_LR0 = 0.001
 DEFAULT_PATIENCE = 30
 DEFAULT_WORKERS = 2
 DEFAULT_COS_LR = True
-# 显式指定 AdamW，避免 optimizer=auto 覆盖 run.py 里的 lr0=0.005。
+# 显式指定 AdamW，使 lr0 真正生效。参考 run.py 未指定 optimizer，auto 会忽略 lr0=0.005
+# 并按类别数计算有效学习率（6 类 0.001，5 类约 0.00111），默认 0.001 与之对齐。
 OPTIMIZER = "AdamW"
 MIN_TOTAL_IMAGES = 4
 MIN_CLASS_IMAGES = 2
@@ -71,6 +73,9 @@ PREPARE_JOB_DIRNAME = "training_prepare"
 SPLIT_SEED = 0
 TRAIN_SEED = 0
 FALLBACK_VAL_RATIO = 0.2
+# 按打球比例生成训练集：保留全部 play_ball，只删减超过推荐配额的多数类，不复制少数类。
+PLAY_RATIO_CLASS = "play_ball"
+RATIO_SAMPLE_SEED = 0
 
 
 # ======================================================================
@@ -193,9 +198,194 @@ def _move_files(
     return moved
 
 
+def _ratio_seed(split: str, action: str, source_name: str) -> int:
+    """按划分/动作/来源数据集名称生成稳定随机种子（避免字符串 hash 随机化）。"""
+    key = f"{RATIO_SAMPLE_SEED}:{split}:{action}:{source_name}".encode(
+        "utf-8", errors="replace"
+    )
+    return zlib.crc32(key) & 0xFFFFFFFF
+
+
+def _allocate_ratio_quota(group_counts: dict[str, int], quota: int) -> dict[str, int]:
+    """最大余数法把某类的保留名额按各来源数据集数量占比分配。"""
+    total = sum(group_counts.values())
+    if total <= 0 or quota <= 0:
+        return {key: 0 for key in group_counts}
+    quota = min(quota, total)
+    raw = {key: quota * count / total for key, count in group_counts.items()}
+    alloc = {key: math.floor(value) for key, value in raw.items()}
+    remaining = quota - sum(alloc.values())
+    if remaining > 0:
+        order = sorted(group_counts, key=lambda key: (-(raw[key] - alloc[key]), key))
+        for key in order[:remaining]:
+            alloc[key] += 1
+    return alloc
+
+
+def _resample_split_by_play_ratio(
+    plan_datasets: dict[str, dict],
+    split: str,
+    warnings: list[str],
+) -> dict:
+    """按打球比例缩减指定划分：保留全部打球，只删超配额多数类，不复制少数类。
+
+    训练集和验证集各自以本划分的打球数量占推荐比例 25% 推总量 N，
+    class 上限 = round(N * ratio)；超上限的类按来源数据集数量占比用最大
+    余数法分配保留名额，再在每个「来源数据集 × 类别」内用固定种子随机抽样。
+    """
+    label = "训练集" if split == "train" else "验证集"
+    before = {
+        action: sum(
+            len(entry[split].get(action) or []) for entry in plan_datasets.values()
+        )
+        for action in ACTIONS
+    }
+    play_total = before.get(PLAY_RATIO_CLASS, 0)
+    if play_total <= 0:
+        warnings.append(
+            f"已勾选按打球比例生成数据集，但{label}里没有『打球』图片，"
+            f"无法计算比例，{label}保持原样"
+        )
+        return {
+            "applied": False,
+            "base_class": PLAY_RATIO_CLASS,
+            "reason": f"{label}没有打球图片",
+            "before": before,
+            "after": dict(before),
+            "quotas": {action: 0 for action in ACTIONS},
+            "dropped": {action: 0 for action in ACTIONS},
+            "sources": {},
+        }
+
+    target_ratio = float(RECOMMENDED_RATIOS[PLAY_RATIO_CLASS])
+    target_total = round(play_total / target_ratio)
+    quotas: dict[str, int] = {}
+    for action in ACTIONS:
+        if before[action] <= 0:
+            quotas[action] = 0
+            continue
+        quota = round(target_total * float(RECOMMENDED_RATIOS[action]))
+        # 极端小数据集下避免因四舍五入把本来就有的类别配额算成 0。
+        quotas[action] = max(1, quota)
+
+    sources: dict[str, list[dict]] = {}
+    for action in ACTIONS:
+        current = before[action]
+        quota = quotas[action]
+        if current <= quota:
+            continue
+        groups: dict[str, list] = {}
+        for path, entry in plan_datasets.items():
+            files = list(entry[split].get(action) or [])
+            if files:
+                groups[path] = files
+        if not groups:
+            continue
+        group_paths = sorted(groups)
+        group_counts = {path: len(groups[path]) for path in group_paths}
+        alloc = _allocate_ratio_quota(group_counts, quota)
+        action_sources: list[dict] = []
+        for path in group_paths:
+            ordered = sorted(groups[path])
+            keep = min(int(alloc.get(path, 0)), len(ordered))
+            source_name = str(plan_datasets[path].get("name") or Path(path).name)
+            if keep < len(ordered):
+                rng = random.Random(_ratio_seed(split, action, source_name))
+                rng.shuffle(ordered)
+                kept = sorted(ordered[:keep])
+            else:
+                kept = ordered
+            plan_datasets[path][split][action] = kept
+            action_sources.append({
+                "name": source_name,
+                "path": path,
+                "before": len(ordered),
+                "keep": len(kept),
+                "dropped": len(ordered) - len(kept),
+            })
+        sources[action] = action_sources
+
+    after = {
+        action: sum(
+            len(entry[split].get(action) or []) for entry in plan_datasets.values()
+        )
+        for action in ACTIONS
+    }
+    dropped = {
+        action: max(0, before[action] - after[action]) for action in ACTIONS
+    }
+    return {
+        "applied": True,
+        "base_class": PLAY_RATIO_CLASS,
+        "target_ratio": target_ratio,
+        "target_total": target_total,
+        "quotas": quotas,
+        "before": before,
+        "after": after,
+        "dropped": dropped,
+        "sources": sources,
+    }
+
+
+def _resample_by_play_ratio(
+    plan_datasets: dict[str, dict],
+    warnings: list[str],
+) -> dict:
+    """训练集、验证集分别按各自的打球数量与推荐比例缩减。"""
+    target_ratio = float(RECOMMENDED_RATIOS[PLAY_RATIO_CLASS])
+    return {
+        "enabled": True,
+        "base_class": PLAY_RATIO_CLASS,
+        "target_ratio": target_ratio,
+        "train": _resample_split_by_play_ratio(plan_datasets, "train", warnings),
+        "val": _resample_split_by_play_ratio(plan_datasets, "val", warnings),
+    }
+
+
+def resample_lines(resample: dict | None) -> list[str]:
+    """把训练集/验证集的按打球比例重采样结果整理成中文摘要行。"""
+    if not isinstance(resample, dict) or not resample.get("enabled"):
+        return []
+    lines: list[str] = []
+    for split, label in (("train", "训练集"), ("val", "验证集")):
+        info = resample.get(split)
+        if not isinstance(info, dict) or not info.get("applied"):
+            continue
+        before = info.get("before") or {}
+        after = info.get("after") or {}
+        dropped = info.get("dropped") or {}
+        before_total = sum(int(value or 0) for value in before.values())
+        after_total = sum(int(value or 0) for value in after.values())
+        dropped_parts = [
+            f"{ACTION_ZH.get(action, action)} -{int(dropped.get(action) or 0)}"
+            for action in ACTIONS
+            if int(dropped.get(action) or 0) > 0
+        ]
+        detail = (
+            "删减 " + " · ".join(dropped_parts)
+            if dropped_parts
+            else "各类别均未超过配额，未删减"
+        )
+        play_before = int(before.get(PLAY_RATIO_CLASS) or 0)
+        target_total = int(info.get("target_total") or 0)
+        lines.append(
+            f"按打球比例（{label}）：以打球 {play_before} 张为基准"
+            f"（目标总量 {target_total} 张），{label} {before_total} → {after_total} 张；"
+            f"{detail}"
+        )
+    return lines
+
+
+def resample_text(resample: dict | None) -> str:
+    """兼容旧调用：用分号拼接训练集/验证集重采样摘要。"""
+    return "；".join(resample_lines(resample))
+
+
 def plan_split(
     datasets: list[dict],
     validation_paths: list[str] | tuple[str, ...] | set[str] = (),
+    *,
+    by_play_ratio: bool = False,
 ) -> dict:
     """按用户指定的验证视频生成训练/验证数据集计划，不修改源数据集。
 
@@ -339,6 +529,10 @@ def plan_split(
                             f"已从验证视频抽 {moved} 张补到训练集"
                         )
 
+    resample: dict | None = None
+    if by_play_ratio:
+        resample = _resample_by_play_ratio(plan_datasets, warnings)
+
     counts = {
         "train": {action: 0 for action in ACTIONS},
         "val": {action: 0 for action in ACTIONS},
@@ -359,7 +553,7 @@ def plan_split(
             "pending": entry["source_pending"],
         })
 
-    return {
+    result = {
         "mode": mode,
         "validation_videos": validation_videos,
         "datasets": plan_datasets,
@@ -367,6 +561,9 @@ def plan_split(
         "counts": counts,
         "warnings": warnings,
     }
+    if resample is not None:
+        result["resample"] = resample
+    return result
 
 
 # ======================================================================
@@ -549,6 +746,8 @@ def build_prepared_dataset(
     output_root: str | Path,
     validation_paths: list[str] | tuple[str, ...] | set[str] = (),
     progress=None,
+    *,
+    by_play_ratio: bool = False,
 ) -> tuple[Path, dict]:
     """按指定验证视频整理并持久化训练数据集，随后训练直接复用。
 
@@ -559,7 +758,9 @@ def build_prepared_dataset(
     usable = [dataset for dataset in scan_datasets(root) if dataset.get("usable")]
     if not usable:
         raise RuntimeError(f"没有可用的训练数据集：请先把视频导出到 {root / 'datasets'}。")
-    plan = plan_split(usable, validation_paths=validation_paths)
+    plan = plan_split(
+        usable, validation_paths=validation_paths, by_play_ratio=by_play_ratio
+    )
     _validate_plan(plan)
 
     final_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -591,6 +792,8 @@ def build_prepared_dataset(
             "failed": stats["failed"],
             "warnings": list(plan.get("warnings") or []),
         }
+        if plan.get("resample"):
+            meta["resample"] = _plain(plan["resample"])
         _write_json(tmp_dir / PREPARED_META_FILENAME, meta)
 
         backup_dir: Path | None = None
@@ -665,11 +868,13 @@ def delete_prepared_dataset(output_root: str | Path) -> bool:
 
 def _counts_text(counts: dict | None) -> str:
     counts = counts or {}
-    parts = [
-        f"{ACTION_ZH.get(action, action)} {int(counts.get(action, 0) or 0)}"
-        for action in ACTIONS
-        if int(counts.get(action, 0) or 0) > 0
-    ]
+    total = sum(int(value or 0) for value in counts.values())
+    parts = []
+    for action in ACTIONS:
+        count = int(counts.get(action, 0) or 0)
+        if count > 0:
+            percent = f"{count * 100.0 / total:.1f}%" if total > 0 else "0.0%"
+            parts.append(f"{ACTION_ZH.get(action, action)} {count}（{percent}）")
     return " · ".join(parts) if parts else "无"
 
 
@@ -707,6 +912,44 @@ def _log_plan(
     val_counts = plan["counts"]["val"]
     emitter.log(f"训练集 {sum(train_counts.values())} 张：{_counts_text(train_counts)}")
     emitter.log(f"验证集 {sum(val_counts.values())} 张：{_counts_text(val_counts)}")
+    resample = plan.get("resample") or {}
+    for line in resample_lines(resample):
+        emitter.log(line)
+    split_infos = [
+        (split, label, resample.get(split) or {})
+        for split, label in (("train", "训练集"), ("val", "验证集"))
+    ]
+    any_dropped = any(
+        info.get("applied")
+        and any(int((info.get("dropped") or {}).get(action) or 0) > 0 for action in ACTIONS)
+        for _split, _label, info in split_infos
+    )
+    if any_dropped:
+        emitter.log(
+            "重采样规则：训练集和验证集分别保留全部打球，只删减各自超过配额的多数类"
+            "（不复制少数类）；按来源数据集分层分配名额，再用固定种子随机抽样。"
+        )
+        for _split, label, info in split_infos:
+            if not info.get("applied"):
+                continue
+            dropped = info.get("dropped") or {}
+            if not any(int(dropped.get(action) or 0) > 0 for action in ACTIONS):
+                continue
+            sources = info.get("sources") or {}
+            quotas = info.get("quotas") or {}
+            for action in ACTIONS:
+                items = sources.get(action) or []
+                if not items:
+                    continue
+                detail = "、".join(
+                    f"{item.get('name') or Path(str(item.get('path') or '')).name}"
+                    f" {int(item.get('before') or 0)}→{int(item.get('keep') or 0)}"
+                    for item in items
+                )
+                emitter.log(
+                    f"  {label} · {ACTION_ZH.get(action, action)}"
+                    f"（配额 {int(quotas.get(action) or 0)}）：{detail}"
+                )
     if stats is not None:
         emitter.log(
             f"数据集写入：硬链接 {stats['linked']} 张，复制 {stats['copied']} 张"
@@ -736,6 +979,9 @@ def _log_prepared_info(emitter: _Emitter, meta: dict) -> None:
         emitter.log("划分方式：只有 1 个数据集，按类别自动划分验证集")
     emitter.log(f"训练集 {sum(meta['train'].values())} 张：{_counts_text(meta['train'])}")
     emitter.log(f"验证集 {sum(meta['val'].values())} 张：{_counts_text(meta['val'])}")
+    resample = meta.get("resample") or {}
+    for line in resample_lines(resample):
+        emitter.log(line)
     for warning in meta.get("warnings") or []:
         emitter.log(f"提示：{warning}", level="warning")
 
@@ -861,6 +1107,40 @@ def metrics_line(prefix: str, metrics: dict | None) -> str:
     if seconds is not None:
         parts.append(f"用时 {seconds}s")
     return " · ".join(parts)
+
+
+def _top1_fitness_trainer():
+    """返回 fitness 只取验证集 Top-1 的分类 Trainer。
+
+    Ultralytics 默认 fitness=(Top-1+Top-5)/2；类别较少时 Top-5 很快饱和，
+    其波动会掩盖 Top-1 差异，影响 best.pt 选择与早停，因此这里改为仅用 Top-1。
+    """
+    from copy import copy
+
+    from ultralytics.models.yolo.classify.train import ClassificationTrainer
+    from ultralytics.models.yolo.classify.val import ClassificationValidator
+    from ultralytics.utils.metrics import ClassifyMetrics
+
+    class Top1ClassifyMetrics(ClassifyMetrics):
+        @property
+        def fitness(self) -> float:
+            return float(self.top1)
+
+    class Top1ClassificationValidator(ClassificationValidator):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.metrics = Top1ClassifyMetrics()
+
+    class Top1ClassificationTrainer(ClassificationTrainer):
+        def get_validator(self):
+            return Top1ClassificationValidator(
+                self.test_loader,
+                self.save_dir,
+                args=copy(self.args),
+                _callbacks=self.callbacks,
+            )
+
+    return Top1ClassificationTrainer
 
 
 def train_model(
@@ -1046,7 +1326,9 @@ def train_model(
     model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
     model.add_callback("on_train_end", on_train_end)
 
+    trainer_cls = _top1_fitness_trainer()
     results = model.train(
+        trainer=trainer_cls,
         data=str(dataset_dir),
         epochs=epochs,
         imgsz=imgsz,
@@ -1113,6 +1395,8 @@ def train_model(
         },
         "elapsed": elapsed,
     }
+    if plan.get("resample"):
+        summary["resample"] = plan["resample"]
     _write_json(Path(job["run_dir"]) / "summary.json", summary)
     emitter.log(f"最佳模型：{best}")
     emitter.log(f"===== 训练结束，用时 {elapsed} 秒 =====")
@@ -1141,12 +1425,18 @@ def prepare_main(job_path: str) -> int:
             raise RuntimeError("缺少输出目录 output_root。")
         output_root = _resolved_path(root_text)
         validation_videos = [str(path) for path in (job.get("validation_videos") or [])]
+        raw_ratio = job.get("by_play_ratio", False)
+        if isinstance(raw_ratio, str):
+            by_play_ratio = raw_ratio.strip().lower() not in {"0", "false", "no", "off", ""}
+        else:
+            by_play_ratio = bool(raw_ratio)
         emitter.emit({
             "type": "run_start",
             "kind": "prepare",
             "output_root": str(output_root),
             "dataset_dir": str(prepared_dataset_dir(output_root)),
             "validation_videos": validation_videos,
+            "by_play_ratio": by_play_ratio,
         })
 
         usable = [dataset for dataset in scan_datasets(output_root) if dataset.get("usable")]
@@ -1154,7 +1444,9 @@ def prepare_main(job_path: str) -> int:
             raise RuntimeError(
                 f"没有可用的训练数据集：请先把视频导出到 {output_root / 'datasets'}。"
             )
-        plan = plan_split(usable, validation_paths=validation_videos)
+        plan = plan_split(
+            usable, validation_paths=validation_videos, by_play_ratio=by_play_ratio
+        )
         _validate_plan(plan)
         _log_plan(emitter, plan)
 
@@ -1164,6 +1456,7 @@ def prepare_main(job_path: str) -> int:
             output_root,
             validation_paths=validation_videos,
             progress=lambda done, total: hooks.progress("build", done, total),
+            by_play_ratio=by_play_ratio,
         )
         emitter.log(f"训练数据集已整理：{final_dir}")
         if meta.get("missing") or meta.get("failed"):
@@ -1254,6 +1547,8 @@ def main(job_path: str) -> int:
             "validation_videos": meta.get("validation_videos") or [],
             "warnings": meta.get("warnings") or [],
         }
+        if meta.get("resample"):
+            plan["resample"] = meta["resample"]
         _log_prepared_info(emitter, meta)
 
         emitter.emit({
