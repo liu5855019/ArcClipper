@@ -18,6 +18,7 @@ def frame_no(path):
     return int(m.group(1))
 
 MODEL_PATH = "models/player_action.pt"
+IMGSZ = 256
 PAD_X_RATIO = 0.2
 PAD_Y_RATIO = 0.1
 
@@ -46,7 +47,7 @@ def run(input_path, output_path=None, model_path=MODEL_PATH,
         nonlocal total
         if not pending:
             return
-        results = model.predict([c for _, c in pending], verbose=False)
+        results = model.predict([c for _, c in pending], imgsz=IMGSZ, verbose=False)
         for (p, _), r in zip(pending, results):
             p["action"] = r.names[r.probs.top1]
             p["action_conf"] = round(float(r.probs.top1conf), 4)

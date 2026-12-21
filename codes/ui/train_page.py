@@ -44,10 +44,12 @@ from codes.pipeline.train_action import (
     DEFAULT_ACCUMULATE,
     DEFAULT_BATCH,
     DEFAULT_COS_LR,
+    DEFAULT_DROPOUT,
     DEFAULT_EPOCHS,
     DEFAULT_IMGSZ,
     DEFAULT_LR0,
     DEFAULT_PATIENCE,
+    DEFAULT_WEIGHT_DECAY,
     DEFAULT_WORKERS,
     delete_prepared_dataset,
     load_prepared_dataset,
@@ -367,6 +369,26 @@ class TrainPageMixin:
             "梯度累积步数；有效批大小 = 批大小 × 梯度累积（默认 16 × 2 = 32）。"
         )
 
+        self.train_dropout = QDoubleSpinBox()
+        self.train_dropout.setDecimals(2)
+        self.train_dropout.setRange(0.0, 0.9)
+        self.train_dropout.setSingleStep(0.05)
+        self.train_dropout.setValue(DEFAULT_DROPOUT)
+        self.train_dropout.setKeyboardTracking(False)
+        self.train_dropout.setToolTip(
+            "分类头 Dropout 概率；默认 0.1，用于抑制当前训练集上的过拟合。"
+        )
+
+        self.train_weight_decay = QDoubleSpinBox()
+        self.train_weight_decay.setDecimals(5)
+        self.train_weight_decay.setRange(0.0, 1.0)
+        self.train_weight_decay.setSingleStep(0.0005)
+        self.train_weight_decay.setValue(DEFAULT_WEIGHT_DECAY)
+        self.train_weight_decay.setKeyboardTracking(False)
+        self.train_weight_decay.setToolTip(
+            "AdamW 权重衰减；默认 0.001，配合 Dropout 抑制过拟合。"
+        )
+
         self.train_lr0 = QDoubleSpinBox()
         self.train_lr0.setDecimals(4)
         self.train_lr0.setRange(0.0001, 1.0)
@@ -407,6 +429,8 @@ class TrainPageMixin:
             ("设备", self.train_device, 3, 0),
             ("余弦学习率", self.train_cos_lr, 3, 1),
             ("梯度累积", self.train_accumulate, 4, 0),
+            ("Dropout", self.train_dropout, 4, 1),
+            ("权重衰减", self.train_weight_decay, 5, 0),
         ]
         for label_text, widget, row, col in fields:
             grid.addWidget(QLabel(label_text), row, col * 2)
@@ -414,7 +438,7 @@ class TrainPageMixin:
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
 
-        grid.addWidget(QLabel("基础模型"), 5, 0)
+        grid.addWidget(QLabel("基础模型"), 6, 0)
         self.train_model_label = QLabel(str(default_train_base_model()))
         self.train_model_label.setWordWrap(True)
         self.train_model_label.setSizePolicy(
@@ -429,7 +453,7 @@ class TrainPageMixin:
             "固定使用 yolo26n-cls.pt 作为训练起点；训练结果只输出到训练目录，"
             "不会覆盖 models/player_action.pt。"
         )
-        grid.addWidget(self.train_model_label, 5, 1, 1, 3)
+        grid.addWidget(self.train_model_label, 6, 1, 1, 3)
 
         note = QLabel(
             "基础模型固定为 yolo26n-cls.pt，不可修改；训练只输出 best.pt。"
@@ -443,7 +467,7 @@ class TrainPageMixin:
             "shear 1，erasing 0，perspective 0，fliplr 0.5，flipud 0，"
             "hsv_h 0.015，hsv_s 0.7，hsv_v 0.4"
         )
-        grid.addWidget(note, 6, 0, 1, 4)
+        grid.addWidget(note, 7, 0, 1, 4)
         return box
 
     def _build_train_result_box(self) -> QGroupBox:
@@ -887,6 +911,8 @@ class TrainPageMixin:
             self.train_imgsz,
             self.train_batch,
             self.train_accumulate,
+            self.train_dropout,
+            self.train_weight_decay,
             self.train_lr0,
             self.train_patience,
             self.train_workers,
@@ -1130,6 +1156,8 @@ class TrainPageMixin:
             "imgsz": int(self.train_imgsz.value()),
             "batch": int(self.train_batch.value()),
             "accumulate": int(self.train_accumulate.value()),
+            "dropout": float(self.train_dropout.value()),
+            "weight_decay": float(self.train_weight_decay.value()),
             "lr0": float(self.train_lr0.value()),
             "patience": int(self.train_patience.value()),
             "workers": int(self.train_workers.value()),

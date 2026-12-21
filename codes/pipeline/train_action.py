@@ -10,7 +10,7 @@
 #   python -m codes.pipeline.train_action --prepare <prepare_job.json>
 # 训练 job.json 字段:
 #   dataset_dir, run_dir, events, log, model, epochs, imgsz, batch, accumulate,
-#   lr0, patience, workers, cos_lr, device
+#   lr0, dropout, weight_decay, patience, workers, cos_lr, device
 # 整理 job.json 字段:
 #   output_root, validation_videos, events, log
 #
@@ -37,10 +37,12 @@ from .paths import default_train_base_model
 from .worker import _Emitter, _Redirect, _WorkerHooks
 
 DEFAULT_EPOCHS = 100
-DEFAULT_IMGSZ = 320
+DEFAULT_IMGSZ = 256
 DEFAULT_BATCH = 16
 DEFAULT_ACCUMULATE = 2
 DEFAULT_LR0 = 0.001
+DEFAULT_DROPOUT = 0.1
+DEFAULT_WEIGHT_DECAY = 0.001
 DEFAULT_PATIENCE = 30
 DEFAULT_WORKERS = 2
 DEFAULT_COS_LR = True
@@ -1182,6 +1184,22 @@ def train_model(
         lr0 = DEFAULT_LR0
     lr0 = min(lr0, 1.0)
     try:
+        dropout = float(
+            job.get("dropout") if job.get("dropout") is not None else DEFAULT_DROPOUT
+        )
+    except (TypeError, ValueError):
+        dropout = DEFAULT_DROPOUT
+    dropout = max(0.0, min(0.9, dropout))
+    try:
+        weight_decay = float(
+            job.get("weight_decay")
+            if job.get("weight_decay") is not None
+            else DEFAULT_WEIGHT_DECAY
+        )
+    except (TypeError, ValueError):
+        weight_decay = DEFAULT_WEIGHT_DECAY
+    weight_decay = max(0.0, min(1.0, weight_decay))
+    try:
         patience = int(
             job.get("patience") if job.get("patience") is not None else DEFAULT_PATIENCE
         )
@@ -1237,7 +1255,8 @@ def train_model(
     emitter.log(
         f"开始训练：epochs={epochs} imgsz={imgsz} batch={batch} "
         f"accumulate={accumulate} nbs={nbs} optimizer={OPTIMIZER} "
-        f"lr0={lr0:g} patience={patience} workers={workers} cos_lr={cos_lr} "
+        f"lr0={lr0:g} dropout={dropout:g} weight_decay={weight_decay:g} "
+        f"patience={patience} workers={workers} cos_lr={cos_lr} "
         f"输出={Path(job['run_dir']) / 'train'} · 设备={device}"
     )
     emitter.log(
@@ -1356,6 +1375,8 @@ def train_model(
         pretrained=True,
         optimizer=OPTIMIZER,
         lr0=lr0,
+        dropout=dropout,
+        weight_decay=weight_decay,
         patience=patience,
         seed=TRAIN_SEED,
         deterministic=True,
@@ -1405,6 +1426,8 @@ def train_model(
             "model": str(model_path),
             "optimizer": OPTIMIZER,
             "lr0": lr0,
+            "dropout": dropout,
+            "weight_decay": weight_decay,
             "patience": patience,
             "workers": workers,
             "cos_lr": cos_lr,
@@ -1579,6 +1602,14 @@ def main(job_path: str) -> int:
             "imgsz": int(job.get("imgsz") or DEFAULT_IMGSZ),
             "batch": int(job.get("batch") or DEFAULT_BATCH),
             "accumulate": int(job.get("accumulate") or DEFAULT_ACCUMULATE),
+            "dropout": float(
+                job.get("dropout") if job.get("dropout") is not None else DEFAULT_DROPOUT
+            ),
+            "weight_decay": float(
+                job.get("weight_decay")
+                if job.get("weight_decay") is not None
+                else DEFAULT_WEIGHT_DECAY
+            ),
             "device": str(job.get("device") or "auto"),
         })
 
