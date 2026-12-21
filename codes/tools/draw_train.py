@@ -261,6 +261,37 @@ def _overfit_index(val_loss: list[float]) -> int | None:
     return None
 
 
+def _main_lr_series(
+    epochs: list[float],
+    columns: dict[str, list[float]],
+) -> tuple[str, list[float], list[float], int]:
+    """取主参数组 lr/pg0，并跳过开头连续上升的 warmup 轮次。
+
+    AdamW 在 warmup 结束后各参数组学习率相同，且 warmup 期间学习率会一路
+    升到峰值；若把 warmup 一起画，正常训练阶段的缓慢衰减会被压在底部。
+    """
+    lr_keys = [key for key in columns if key.startswith("lr/")]
+    if not lr_keys:
+        return "", [], [], 0
+    key = (
+        "lr/pg0"
+        if "lr/pg0" in columns
+        else min(
+            lr_keys,
+            key=lambda name: (
+                int(name.split("pg")[-1]) if name.split("pg")[-1].isdigit() else 999
+            ),
+        )
+    )
+    values = columns[key]
+    peak = 0
+    while peak + 1 < len(values) and values[peak + 1] > values[peak]:
+        peak += 1
+    # 只有峰值之后已出现下降段时才视为 warmup 结束，避免训练刚开始时丢点。
+    skipped = peak + 1 if 0 < peak < len(values) - 1 else 0
+    return key, epochs[skipped:], values[skipped:], skipped
+
+
 def plot_results(
     run_dir: Path,
     csv_path: Path,
@@ -279,10 +310,6 @@ def plot_results(
     val_loss = columns["val/loss"]
     top1 = [value * 100.0 for value in columns["metrics/accuracy_top1"]]
     top5 = [value * 100.0 for value in columns["metrics/accuracy_top5"]]
-    lr_keys = sorted(
-        (key for key in columns if key.startswith("lr/")),
-        key=lambda key: int(key.split("pg")[-1]) if key.split("pg")[-1].isdigit() else 999,
-    )
 
     fig, axes = plt.subplots(2, 3, figsize=(16, 10))
     fig.suptitle(f"训练指标 · {run_dir.name}", fontsize=18, fontweight="bold")
@@ -354,35 +381,36 @@ def plot_results(
         label="最高 {value:.2f}%（Epoch {epoch}）",
     )
 
-    # 5. 学习率（draw.py 里的 lr/pg0..2，这里有多少组画多少组）
+    # 5. 学习率：只画主参数组，跳过 warmup，单独缩放纵轴
     ax5 = axes[1, 1]
-    if lr_keys:
-        series = [columns[key] for key in lr_keys]
-        scale = 1000.0 if max(max(values) for values in series) <= 1.0 else 1.0
-        colors = ("#3498db", "#e67e22", "#9b59b6", "#16a085", "#c0392b")
-        markers = ("o", "s", "^", "D", "v")
-        for index, (key, values) in enumerate(zip(lr_keys, series)):
-            ax5.plot(
-                epochs,
-                [value * scale for value in values],
-                linestyle="-",
-                marker=markers[index % len(markers)],
-                linewidth=2,
-                markersize=5,
-                color=colors[index % len(colors)],
-                label=key,
-            )
+    lr_key, lr_epochs, lr_values, lr_skipped = _main_lr_series(epochs, columns)
+    if lr_values:
+        scale = 1000.0 if max(lr_values) <= 1.0 else 1.0
+        scaled_lr = [value * scale for value in lr_values]
+        ax5.plot(
+            lr_epochs,
+            scaled_lr,
+            linestyle="-",
+            marker="o",
+            linewidth=2,
+            markersize=5,
+            color="#3498db",
+            label=f"{lr_key}（跳过 warmup）" if lr_skipped else lr_key,
+        )
         ax5.legend(loc="best")
         if scale != 1.0:
             ax5.set_ylabel(r"学习率 ($\times 10^{-3}$)", fontsize=12)
         else:
             ax5.set_ylabel("学习率", fontsize=12)
+        lr_max = max(scaled_lr)
+        if lr_max > 0:
+            ax5.set_ylim(0.0, lr_max * 1.1)
     else:
         ax5.text(0.5, 0.5, "没有学习率数据", ha="center", va="center", fontsize=12)
     ax5.set_xlabel("Epoch", fontsize=12)
     ax5.set_title("学习率变化", fontsize=14, fontweight="bold")
     ax5.grid(True, alpha=0.3)
-    _epoch_axis(ax5, epochs)
+    _epoch_axis(ax5, lr_epochs or epochs)
 
     # 6. 训练/验证损失对比（过拟合检测）
     ax6 = axes[1, 2]
