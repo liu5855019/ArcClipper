@@ -15,6 +15,9 @@ ultralytics==8.4.227
 opencv-python==5.1.0.95
 Pillow==13.0.0
 
+# 训练曲线绘制（codes/tools/draw_train.py）
+matplotlib==3.11.2
+
 # 数值计算
 numpy==2.5.5
 
