@@ -12,7 +12,7 @@
 #   dataset_dir, run_dir, events, log, model, epochs, imgsz, batch, accumulate,
 #   lr0, dropout, weight_decay, patience, workers, cos_lr, device
 # 整理 job.json 字段:
-#   output_root, validation_videos, events, log
+#   output_root, validation_videos, by_play_ratio, augment_ratios, events, log
 #
 # 本模块顶层不 import torch / ultralytics，界面可以导入 scan_datasets / plan_split
 # 做数据集预览，而不会在界面线程加载训练框架。
@@ -77,8 +77,12 @@ SPLIT_SEED = 0
 TRAIN_SEED = 0
 FALLBACK_VAL_RATIO = 0.2
 # 按打球比例生成训练集：保留全部 play_ball，只删减超过推荐配额的多数类，不复制少数类。
+# 验证集始终保留全量，不参与按比例删减。
 PLAY_RATIO_CLASS = "play_ball"
 RATIO_SAMPLE_SEED = 0
+# 训练集少数类属性增强：按增加比例生成副本，每张原图最多 2 个变体。
+MAX_AUGMENT_PER_IMAGE = 2
+AUGMENT_SEED = 0
 
 
 # ======================================================================
@@ -334,14 +338,30 @@ def _resample_by_play_ratio(
     plan_datasets: dict[str, dict],
     warnings: list[str],
 ) -> dict:
-    """训练集、验证集分别按各自的打球数量与推荐比例缩减。"""
+    """仅按打球比例缩减训练集；验证集保留全量，不参与删减。"""
     target_ratio = float(RECOMMENDED_RATIOS[PLAY_RATIO_CLASS])
+    val_before = {
+        action: sum(
+            len(entry["val"].get(action) or []) for entry in plan_datasets.values()
+        )
+        for action in ACTIONS
+    }
     return {
         "enabled": True,
         "base_class": PLAY_RATIO_CLASS,
         "target_ratio": target_ratio,
         "train": _resample_split_by_play_ratio(plan_datasets, "train", warnings),
-        "val": _resample_split_by_play_ratio(plan_datasets, "val", warnings),
+        "val": {
+            "applied": False,
+            "kept_full": True,
+            "base_class": PLAY_RATIO_CLASS,
+            "target_ratio": target_ratio,
+            "before": val_before,
+            "after": dict(val_before),
+            "quotas": {action: 0 for action in ACTIONS},
+            "dropped": {action: 0 for action in ACTIONS},
+            "sources": {},
+        },
     }
 
 
@@ -352,7 +372,15 @@ def resample_lines(resample: dict | None) -> list[str]:
     lines: list[str] = []
     for split, label in (("train", "训练集"), ("val", "验证集")):
         info = resample.get(split)
-        if not isinstance(info, dict) or not info.get("applied"):
+        if not isinstance(info, dict):
+            continue
+        if not info.get("applied"):
+            if info.get("kept_full"):
+                before = info.get("before") or {}
+                total = sum(int(value or 0) for value in before.values())
+                lines.append(
+                    f"按打球比例（{label}）：保留全量 {total} 张，不参与按比例删减"
+                )
             continue
         before = info.get("before") or {}
         after = info.get("after") or {}
@@ -384,17 +412,198 @@ def resample_text(resample: dict | None) -> str:
     return "；".join(resample_lines(resample))
 
 
+def _clamp_augment_ratio(value: Any) -> float:
+    try:
+        ratio = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(ratio):
+        return 0.0
+    return max(0.0, min(float(MAX_AUGMENT_PER_IMAGE), ratio))
+
+
+def parse_augment_ratios(raw: Any) -> dict[str, float] | None:
+    """解析整理 job 里的增加比例（0~2，即 0%~200%）；None 表示使用推荐值。"""
+    if raw is None or not isinstance(raw, dict):
+        return None
+    return {action: _clamp_augment_ratio(raw.get(action, 0.0)) for action in ACTIONS}
+
+
+def recommended_augment_ratios(train_counts: dict | None) -> dict[str, float]:
+    """按推荐类别占比与当前训练集数量，计算各类别还缺多少增量（最多 +200%）。"""
+    counts = {
+        action: max(0, int((train_counts or {}).get(action) or 0))
+        for action in ACTIONS
+    }
+    ratios = {action: 0.0 for action in ACTIONS}
+    play_total = counts.get(PLAY_RATIO_CLASS, 0)
+    if play_total <= 0:
+        return ratios
+    target_ratio = float(RECOMMENDED_RATIOS[PLAY_RATIO_CLASS])
+    target_total = round(play_total / target_ratio)
+    for action in ACTIONS:
+        current = counts[action]
+        if current <= 0:
+            continue
+        quota = max(1, round(target_total * float(RECOMMENDED_RATIOS[action])))
+        deficit = quota - current
+        if deficit <= 0:
+            continue
+        ratio = min(float(MAX_AUGMENT_PER_IMAGE), deficit / current)
+        ratios[action] = round(ratio, 3)
+    return ratios
+
+
+def _augment_seed(action: str) -> int:
+    key = f"{AUGMENT_SEED}:{action}".encode("utf-8", errors="replace")
+    return zlib.crc32(key) & 0xFFFFFFFF
+
+
+def _augment_assignments(
+    plan_datasets: dict[str, dict],
+    action: str,
+    ratio: float,
+) -> list[tuple[str, str, int]]:
+    """按比例给训练集每张原图分配增强副本数，每张最多 MAX_AUGMENT_PER_IMAGE 个。
+
+    返回 [(源图路径, 文件名前缀, 副本数)]；比例 1.5 表示平均每张 +1.5 个，
+    一半原图 +1、一半原图 +2，总量按四舍五入并受每张最多 +2 限制。
+    """
+    ratio = _clamp_augment_ratio(ratio)
+    entries: list[tuple[str, str]] = []
+    for path, entry in plan_datasets.items():
+        files = entry.get("train", {}).get(action) or []
+        if not files:
+            continue
+        prefix = _safe_name(
+            str(entry.get("name") or Path(path).name).removesuffix("_dataset")
+        )
+        for source in sorted(files):
+            entries.append((str(source), prefix))
+    total_files = len(entries)
+    if total_files <= 0 or ratio <= 0:
+        return []
+    copies_total = min(
+        total_files * MAX_AUGMENT_PER_IMAGE,
+        round(total_files * ratio),
+    )
+    if copies_total <= 0:
+        return []
+    base, extra = divmod(copies_total, total_files)
+    order = list(range(total_files))
+    random.Random(_augment_seed(action)).shuffle(order)
+    extra_indexes = set(order[:extra])
+    assignments: list[tuple[str, str, int]] = []
+    for index, (source, prefix) in enumerate(entries):
+        copies = base + (1 if index in extra_indexes else 0)
+        if copies > 0:
+            assignments.append((source, prefix, copies))
+    return assignments
+
+
+def _apply_augment_plan(
+    plan_datasets: dict[str, dict],
+    augment_ratios: dict[str, float] | None,
+) -> dict:
+    """基于当前训练集（重采样后）规划属性增强，仅作用于 train 划分。"""
+    before = {
+        action: sum(
+            len(entry["train"].get(action) or []) for entry in plan_datasets.values()
+        )
+        for action in ACTIONS
+    }
+    recommended = recommended_augment_ratios(before)
+    if augment_ratios is None:
+        ratios = dict(recommended)
+    else:
+        ratios = {
+            action: _clamp_augment_ratio(augment_ratios.get(action, 0.0))
+            for action in ACTIONS
+        }
+    added = {action: 0 for action in ACTIONS}
+    for action in ACTIONS:
+        ratio = ratios.get(action, 0.0)
+        if ratio <= 0 or before.get(action, 0) <= 0:
+            continue
+        added[action] = sum(
+            copies
+            for _source, _prefix, copies in _augment_assignments(
+                plan_datasets, action, ratio
+            )
+        )
+    after = {
+        action: before.get(action, 0) + added.get(action, 0) for action in ACTIONS
+    }
+    custom = any(
+        abs(ratios.get(action, 0.0) - recommended.get(action, 0.0)) > 1e-9
+        for action in ACTIONS
+    )
+    return {
+        "enabled": any(added.get(action, 0) > 0 for action in ACTIONS),
+        "max_per_image": MAX_AUGMENT_PER_IMAGE,
+        "recommended_ratios": recommended,
+        "ratios": ratios,
+        "custom": custom,
+        "before": before,
+        "added": added,
+        "after": after,
+    }
+
+
+def fmt_percent(ratio: Any) -> str:
+    """把 0~2 的比例格式化为百分比文本，如 2 -> 200%，0.125 -> 12.5%。"""
+    try:
+        value = float(ratio) * 100.0
+    except (TypeError, ValueError):
+        value = 0.0
+    if not math.isfinite(value):
+        value = 0.0
+    text = f"{value:.1f}".rstrip("0").rstrip(".")
+    return f"{text or '0'}%"
+
+
+def augment_lines(augment: dict | None) -> list[str]:
+    """把训练集属性增强结果整理成中文摘要行。"""
+    if not isinstance(augment, dict):
+        return []
+    ratios = augment.get("ratios") or {}
+    before = augment.get("before") or {}
+    added = augment.get("added") or {}
+    after = augment.get("after") or {}
+    max_per_image = int(augment.get("max_per_image") or MAX_AUGMENT_PER_IMAGE)
+    parts: list[str] = []
+    for action in ACTIONS:
+        ratio = float(ratios.get(action) or 0.0)
+        if ratio <= 0:
+            continue
+        parts.append(
+            f"{ACTION_ZH.get(action, action)} +{fmt_percent(ratio)}"
+            f"（{int(before.get(action) or 0)}→{int(after.get(action) or 0)} 张，"
+            f"新增 {int(added.get(action) or 0)} 张）"
+        )
+    if not parts:
+        return ["少数类图片属性增强：未启用（各分类增加比例均为 0%）"]
+    return [
+        f"少数类图片属性增强（仅训练集，每张原图最多 +{max_per_image} 个变体）："
+        + "；".join(parts)
+    ]
+
+
 def plan_split(
     datasets: list[dict],
     validation_paths: list[str] | tuple[str, ...] | set[str] = (),
     *,
     by_play_ratio: bool = False,
+    augment_ratios: dict[str, float] | None = None,
 ) -> dict:
     """按用户指定的验证视频生成训练/验证数据集计划，不修改源数据集。
 
     - 多个可用数据集：勾选的视频整体进入验证集，其余整体进入训练集；
       某些类别只在验证视频或训练视频里出现时，再按类别补足并写入 warnings；
-    - 只有一个可用数据集：无法按视频留出验证集，退化为按类别自动划分（固定规则）。
+    - 只有一个可用数据集：无法按视频留出验证集，退化为按类别自动划分（固定规则）；
+    - by_play_ratio 仅缩减训练集超标多数类，验证集始终保留全量；
+    - augment_ratios 为训练集各类别的属性增强比例（0~2，最多每张 +2），
+      None 表示按推荐配额自动计算；增强后的数量计入 counts["train"]。
     """
     usable = [
         dataset
@@ -441,6 +650,7 @@ def plan_split(
                 "train": {action: 0 for action in ACTIONS},
                 "val": {action: 0 for action in ACTIONS},
             },
+            "augment": None,
             "warnings": ["没有可用的数据集"],
         }
 
@@ -545,6 +755,9 @@ def plan_split(
             for action in ACTIONS:
                 counts[split][action] += len(entry[split][action])
 
+    augment = _apply_augment_plan(plan_datasets, augment_ratios)
+    counts["train"] = dict(augment["after"])
+
     dataset_info = []
     for path, entry in plan_datasets.items():
         dataset_info.append({
@@ -562,6 +775,7 @@ def plan_split(
         "datasets": plan_datasets,
         "dataset_info": dataset_info,
         "counts": counts,
+        "augment": augment,
         "warnings": warnings,
     }
     if resample is not None:
@@ -609,23 +823,107 @@ def _next_target(target_dir: Path, filename: str) -> Path:
     return target
 
 
+def _augment_image(source: Path, variant: int, seed: int):
+    """生成一个属性扰动副本（亮度/对比度/饱和度/色相/伽马/轻微模糊/噪点）。
+
+    只做光度与轻微模糊变化，不裁剪、不改变姿态和构图，避免破坏动作语义。
+    """
+    import cv2
+    import numpy as np
+
+    try:
+        data = np.fromfile(str(source), dtype=np.uint8)
+        image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    except (OSError, ValueError):
+        return None
+    if image is None or image.size == 0:
+        return None
+    rng = np.random.default_rng(seed)
+    strength = 1.0 if variant <= 1 else 1.25
+    brightness = float(rng.uniform(-18.0, 18.0) * strength)
+    contrast = 1.0 + float(rng.uniform(-0.12, 0.12) * strength)
+    saturation = 1.0 + float(rng.uniform(-0.15, 0.15) * strength)
+    hue_shift = float(rng.uniform(-3.0, 3.0) * strength)
+    gamma = 1.0 + float(rng.uniform(-0.10, 0.10) * strength)
+    blur = (
+        float(rng.uniform(0.0, 0.6) * strength)
+        if variant > 1
+        else float(rng.uniform(0.0, 0.3))
+    )
+    noise = float(rng.uniform(1.0, 3.0) * strength)
+
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV).astype(np.float32)
+    hsv[..., 0] = np.mod(hsv[..., 0] + hue_shift, 180.0)
+    hsv[..., 1] = np.clip(hsv[..., 1] * saturation, 0.0, 255.0)
+    bgr = cv2.cvtColor(
+        np.clip(hsv, 0.0, 255.0).astype(np.uint8), cv2.COLOR_HSV2BGR
+    ).astype(np.float32)
+    bgr = (bgr - 127.5) * contrast + 127.5 + brightness
+    bgr = np.clip(bgr, 0.0, 255.0)
+    bgr = np.power(bgr / 255.0, gamma) * 255.0
+    if blur > 0.05:
+        bgr = cv2.GaussianBlur(bgr, (0, 0), blur)
+    if noise > 0:
+        bgr = bgr + rng.normal(0.0, noise, bgr.shape)
+    return np.clip(bgr, 0.0, 255.0).astype(np.uint8)
+
+
+def _write_augmented_image(target: Path, image) -> bool:
+    import cv2
+
+    ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    if not ok:
+        return False
+    try:
+        encoded.tofile(str(target))
+        return True
+    except OSError:
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
 def materialize_dataset(
     plan: dict,
     dataset_dir: str | Path,
     progress=None,
 ) -> tuple[Path, dict]:
-    """把计划里的图片硬链接（失败时复制）到 dataset_dir/{train,val}/<action>/。"""
+    """把计划里的图片硬链接（失败时复制）到 dataset_dir/{train,val}/<action>/，
+    并为训练集按比例生成属性增强副本（仅写入整理结果，不改源图片）。
+    """
     dataset_dir = Path(dataset_dir)
     if dataset_dir.exists():
         shutil.rmtree(dataset_dir)
     dataset_dir.mkdir(parents=True, exist_ok=True)
 
-    total = sum(plan["counts"]["train"].values()) + sum(plan["counts"]["val"].values())
+    augment = plan.get("augment") or {}
+    augment_ratios = augment.get("ratios") or {}
+    augment_jobs: list[tuple[str, str, str, int]] = []
+    for action in ACTIONS:
+        ratio = float(augment_ratios.get(action) or 0.0)
+        if ratio <= 0:
+            continue
+        for source, prefix, copies in _augment_assignments(
+            plan.get("datasets") or {}, action, ratio
+        ):
+            augment_jobs.append((action, source, prefix, copies))
+    original_total = sum(
+        len(entry[split][action])
+        for entry in plan.get("datasets", {}).values()
+        for split in ("train", "val")
+        for action in ACTIONS
+    )
+    augment_total = sum(copies for _action, _source, _prefix, copies in augment_jobs)
+    total = original_total + augment_total
     done = 0
     linked = 0
     copied = 0
     missing = 0
     failed = 0
+    augmented = 0
+    augment_failed = 0
     actual = {
         "train": {action: 0 for action in ACTIONS},
         "val": {action: 0 for action in ACTIONS},
@@ -666,6 +964,28 @@ def materialize_dataset(
                     if progress is not None:
                         progress(done, total)
 
+    for action, source_text, prefix, copies in augment_jobs:
+        source_path = Path(source_text)
+        target_dir = dataset_dir / "train" / action
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for variant in range(1, copies + 1):
+            seed = zlib.crc32(
+                f"{AUGMENT_SEED}:{action}:{source_text}:{variant}".encode(
+                    "utf-8", errors="replace"
+                )
+            ) & 0xFFFFFFFF
+            image = _augment_image(source_path, variant, seed)
+            filename = f"{prefix}__aug{variant}__{source_path.stem}.jpg"
+            target = _next_target(target_dir, filename)
+            if image is not None and _write_augmented_image(target, image):
+                augmented += 1
+                actual["train"][action] += 1
+            else:
+                augment_failed += 1
+            done += 1
+            if progress is not None:
+                progress(done, total)
+
     stats = {
         "dataset_dir": str(dataset_dir),
         "planned": total,
@@ -673,6 +993,8 @@ def materialize_dataset(
         "copied": copied,
         "missing": missing,
         "failed": failed,
+        "augmented": augmented,
+        "augment_failed": augment_failed,
         "train": actual["train"],
         "val": actual["val"],
     }
@@ -751,6 +1073,7 @@ def build_prepared_dataset(
     progress=None,
     *,
     by_play_ratio: bool = False,
+    augment_ratios: dict[str, float] | None = None,
 ) -> tuple[Path, dict]:
     """按指定验证视频整理并持久化训练数据集，随后训练直接复用。
 
@@ -762,7 +1085,10 @@ def build_prepared_dataset(
     if not usable:
         raise RuntimeError(f"没有可用的训练数据集：请先把视频导出到 {root / 'datasets'}。")
     plan = plan_split(
-        usable, validation_paths=validation_paths, by_play_ratio=by_play_ratio
+        usable,
+        validation_paths=validation_paths,
+        by_play_ratio=by_play_ratio,
+        augment_ratios=augment_ratios,
     )
     _validate_plan(plan)
 
@@ -793,10 +1119,14 @@ def build_prepared_dataset(
             "copied": stats["copied"],
             "missing": stats["missing"],
             "failed": stats["failed"],
+            "augmented": stats["augmented"],
+            "augment_failed": stats["augment_failed"],
             "warnings": list(plan.get("warnings") or []),
         }
         if plan.get("resample"):
             meta["resample"] = _plain(plan["resample"])
+        if plan.get("augment") is not None:
+            meta["augment"] = _plain(plan["augment"])
         _write_json(tmp_dir / PREPARED_META_FILENAME, meta)
 
         backup_dir: Path | None = None
@@ -918,6 +1248,8 @@ def _log_plan(
     resample = plan.get("resample") or {}
     for line in resample_lines(resample):
         emitter.log(line)
+    for line in augment_lines(plan.get("augment")):
+        emitter.log(line)
     split_infos = [
         (split, label, resample.get(split) or {})
         for split, label in (("train", "训练集"), ("val", "验证集"))
@@ -929,8 +1261,9 @@ def _log_plan(
     )
     if any_dropped:
         emitter.log(
-            "重采样规则：训练集和验证集分别保留全部打球，只删减各自超过配额的多数类"
-            "（不复制少数类）；按来源数据集分层分配名额，再用固定种子随机抽样。"
+            "重采样规则：仅训练集保留全部打球，只删减超过配额的多数类"
+            "（不复制少数类）；按来源数据集分层分配名额，再用固定种子随机抽样；"
+            "验证集保留全量，不参与删减。"
         )
         for _split, label, info in split_infos:
             if not info.get("applied"):
@@ -956,8 +1289,14 @@ def _log_plan(
     if stats is not None:
         emitter.log(
             f"数据集写入：硬链接 {stats['linked']} 张，复制 {stats['copied']} 张"
+            + (f"，属性增强 {stats['augmented']} 张" if stats.get("augmented") else "")
             + (f"，缺失 {stats['missing']} 张" if stats["missing"] else "")
             + (f"，写入失败 {stats['failed']} 张" if stats["failed"] else "")
+            + (
+                f"，增强失败 {stats['augment_failed']} 张"
+                if stats.get("augment_failed")
+                else ""
+            )
         )
     for warning in plan.get("warnings") or []:
         emitter.log(f"提示：{warning}", level="warning")
@@ -984,6 +1323,8 @@ def _log_prepared_info(emitter: _Emitter, meta: dict) -> None:
     emitter.log(f"验证集 {sum(meta['val'].values())} 张：{_counts_text(meta['val'])}")
     resample = meta.get("resample") or {}
     for line in resample_lines(resample):
+        emitter.log(line)
+    for line in augment_lines(meta.get("augment")):
         emitter.log(line)
     for warning in meta.get("warnings") or []:
         emitter.log(f"提示：{warning}", level="warning")
@@ -1437,6 +1778,8 @@ def train_model(
     }
     if plan.get("resample"):
         summary["resample"] = plan["resample"]
+    if plan.get("augment") is not None:
+        summary["augment"] = plan["augment"]
     _write_json(Path(job["run_dir"]) / "summary.json", summary)
     emitter.log(f"最佳模型：{best}")
     emitter.log(f"===== 训练结束，用时 {elapsed} 秒 =====")
@@ -1470,6 +1813,7 @@ def prepare_main(job_path: str) -> int:
             by_play_ratio = raw_ratio.strip().lower() not in {"0", "false", "no", "off", ""}
         else:
             by_play_ratio = bool(raw_ratio)
+        augment_ratios = parse_augment_ratios(job.get("augment_ratios"))
         emitter.emit({
             "type": "run_start",
             "kind": "prepare",
@@ -1477,6 +1821,7 @@ def prepare_main(job_path: str) -> int:
             "dataset_dir": str(prepared_dataset_dir(output_root)),
             "validation_videos": validation_videos,
             "by_play_ratio": by_play_ratio,
+            "augment_ratios": augment_ratios,
         })
 
         usable = [dataset for dataset in scan_datasets(output_root) if dataset.get("usable")]
@@ -1485,7 +1830,10 @@ def prepare_main(job_path: str) -> int:
                 f"没有可用的训练数据集：请先把视频导出到 {output_root / 'datasets'}。"
             )
         plan = plan_split(
-            usable, validation_paths=validation_videos, by_play_ratio=by_play_ratio
+            usable,
+            validation_paths=validation_videos,
+            by_play_ratio=by_play_ratio,
+            augment_ratios=augment_ratios,
         )
         _validate_plan(plan)
         _log_plan(emitter, plan)
@@ -1497,12 +1845,19 @@ def prepare_main(job_path: str) -> int:
             validation_paths=validation_videos,
             progress=lambda done, total: hooks.progress("build", done, total),
             by_play_ratio=by_play_ratio,
+            augment_ratios=augment_ratios,
         )
         emitter.log(f"训练数据集已整理：{final_dir}")
-        if meta.get("missing") or meta.get("failed"):
+        if meta.get("missing") or meta.get("failed") or meta.get("augment_failed"):
+            parts = []
+            if meta.get("missing"):
+                parts.append(f"{meta.get('missing', 0)} 张源图缺失")
+            if meta.get("failed"):
+                parts.append(f"{meta.get('failed', 0)} 张写入失败")
+            if meta.get("augment_failed"):
+                parts.append(f"{meta.get('augment_failed', 0)} 张增强失败")
             emitter.log(
-                f"警告：有 {meta.get('missing', 0)} 张源图缺失、"
-                f"{meta.get('failed', 0)} 张写入失败，已跳过。",
+                f"警告：有 {'、'.join(parts)}，已跳过。",
                 level="warning",
             )
         elapsed = round(time.time() - started_at, 1)
@@ -1589,6 +1944,8 @@ def main(job_path: str) -> int:
         }
         if meta.get("resample"):
             plan["resample"] = meta["resample"]
+        if meta.get("augment") is not None:
+            plan["augment"] = meta["augment"]
         _log_prepared_info(emitter, meta)
 
         emitter.emit({
