@@ -23,7 +23,7 @@ PAD_X_RATIO = 0.2
 PAD_Y_RATIO = 0.1
 
 ACTION_ZH = {"fire_ball": "发球", "pick_ball": "捡球", "play_ball": "打球",
-             "pre_play_ball": "准备打球", "standup": "站立"}
+             "pre_play_ball": "准备打球", "standup": "站立", "other": "其他"}
 
 def run(input_path, output_path=None, model_path=MODEL_PATH,
         progress: Callable[[int, int], None] | None = None):

@@ -1,6 +1,6 @@
 # codes/pipeline/classify_frame.py
 # 根据两个运动员的 action 判断当前帧状态
-# 优先级: fire_ball > play_ball > pre_play_ball > pick_ball > standup
+# 优先级: fire_ball > play_ball > pre_play_ball > pick_ball > standup > other
 import csv
 import json
 import re
@@ -14,6 +14,7 @@ ACTION_ZH = {
     "pre_play_ball": "准备打球",
     "pick_ball": "捡球",
     "standup": "站立",
+    "other": "其他",
 }
 
 # 优先级: 数字越小优先级越高
@@ -23,7 +24,11 @@ PRIORITY = {
     "pre_play_ball": 2,
     "pick_ball": 3,
     "standup": 4,
+    "other": 5,
 }
+
+# 中文名 -> 优先级数字，用于组合展示时稳定比较（未知状态统一排在最后）
+_ZH_PRIORITY = {zh: PRIORITY.get(action, 99) for action, zh in ACTION_ZH.items()}
 
 # 平滑时各状态累计分的每帧衰减因子（越小对新状态越敏感，越大越平滑）
 SMOOTH_DECAY = 0.75
@@ -189,7 +194,7 @@ def main(input_path=None, output_path=None):
         # 从 combo 推导帧状态
         parts = combo.replace(" ", "").split("+")
         if len(parts) == 2:
-            best = min(parts, key=lambda a: {v: k for k, v in ACTION_ZH.items()}.get(a, 99))
+            best = min(parts, key=lambda a: _ZH_PRIORITY.get(a, 99))
             state_zh = best
         elif len(parts) == 1 and parts[0] != "无":
             state_zh = parts[0]
