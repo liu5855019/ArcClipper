@@ -26,23 +26,22 @@ DEDUPE_THRESHOLD = 5
 Progress = Callable[[int, int], None]
 
 # 编辑界面固定的动作类别，other 用于人工归到无法判断的图片。
-ACTIONS = ("fire_ball", "play_ball", "pre_play_ball", "pick_ball", "standup", "other")
+ACTIONS = ("fire_ball", "play_ball", "pre_play_ball", "standup", "other")
 ACTION_ZH = {
     "fire_ball": "发球",
     "play_ball": "打球",
     "pre_play_ball": "准备打球",
-    "pick_ball": "捡球",
     "standup": "站立",
     "other": "其他",
 }
 
 # 推荐样本比例（见 docs/action-labeling-rules.md），编辑完成后用来检查分布。
+# 原 pick_ball（13%）已并入 standup（18%），合并后 standup 为 31%。
 RECOMMENDED_RATIOS = {
     "fire_ball": 0.11,
-    "pick_ball": 0.13,
     "play_ball": 0.25,
     "pre_play_ball": 0.18,
-    "standup": 0.18,
+    "standup": 0.31,
     "other": 0.15,
 }
 

@@ -47,10 +47,12 @@ DEFAULT_PATIENCE = 30
 DEFAULT_WORKERS = 2
 DEFAULT_COS_LR = True
 # 显式指定 AdamW，使 lr0 真正生效。参考 run.py 未指定 optimizer，auto 会忽略 lr0=0.005
-# 并按类别数计算有效学习率（6 类 0.001，5 类约 0.00111），默认 0.001 与之对齐。
+# 并按类别数计算有效学习率（5 类约 0.00111），默认 0.001 与之对齐。
 OPTIMIZER = "AdamW"
 MIN_TOTAL_IMAGES = 4
 MIN_CLASS_IMAGES = 2
+# 旧数据集目录里可能仍保留 pick_ball；训练时按 standup 读取和统计，不改动源目录。
+LEGACY_ACTION_DIRS = {"pick_ball": "standup"}
 # 分类数据增强预设：参考 run.py，使用 randaugment、受限缩放/旋转，关闭擦除和上下翻转。
 AUGMENT_PRESET = {
     "auto_augment": "randaugment",
@@ -70,7 +72,8 @@ AUGMENT_PRESET = {
 # 持久化训练数据集：放在输出根目录下但不是 datasets/*_dataset，避免被 scan_datasets 当成源视频。
 PREPARED_DATASET_DIRNAME = "training_data"
 PREPARED_META_FILENAME = "meta.json"
-PREPARED_META_VERSION = 1
+# 版本 2：pick_ball 已并入 standup、推荐比例已更新，旧版整理结果需重新生成。
+PREPARED_META_VERSION = 2
 PREPARE_JOB_DIRNAME = "training_prepare"
 # 单一视频按类别划分、以及类别缺失补位时使用固定规则；界面不再暴露随机种子参数。
 SPLIT_SEED = 0
@@ -118,10 +121,25 @@ def _images_in(folder: Path) -> list[Path]:
         return []
 
 
+def _dataset_action_files(folder: Path) -> dict[str, list[Path]]:
+    """按动作收集数据集图片；旧 pick_ball 文件夹并入 standup。"""
+    files: dict[str, list[Path]] = {action: [] for action in ACTIONS}
+    for action in ACTIONS:
+        files[action].extend(_images_in(folder / action))
+    for legacy_name, action in LEGACY_ACTION_DIRS.items():
+        if legacy_name in files or action not in files:
+            continue
+        files[action].extend(_images_in(folder / legacy_name))
+    for items in files.values():
+        items.sort()
+    return files
+
+
 def scan_dataset(folder: str | Path) -> dict:
-    """统计一个数据集目录；只认 6 个动作文件夹，根目录/老旧 todo 记为未整理。"""
+    """统计一个数据集目录；按 5 个动作文件夹统计，旧 pick_ball 并入 standup，
+    根目录/老旧 todo 记为未整理。"""
     folder = Path(folder)
-    files: dict[str, list[Path]] = {action: _images_in(folder / action) for action in ACTIONS}
+    files = _dataset_action_files(folder)
     counts = {action: len(items) for action, items in files.items()}
     total = sum(counts.values())
     classes = [action for action in ACTIONS if counts[action] > 0]
@@ -1168,12 +1186,31 @@ def _load_prepared_meta(dataset_dir: str | Path) -> dict | None:
         return None
     if not isinstance(meta, dict):
         return None
+    try:
+        version = int(meta.get("version") or 0)
+    except (TypeError, ValueError):
+        return None
+    if version != PREPARED_META_VERSION:
+        return None
     if not isinstance(meta.get("train"), dict) or not isinstance(meta.get("val"), dict):
         return None
     if sum(int(value or 0) for value in meta["train"].values()) <= 0:
         return None
     if sum(int(value or 0) for value in meta["val"].values()) <= 0:
         return None
+    # 防止混入旧类别目录/统计（例如旧版 train/pick_ball）。
+    allowed = set(ACTIONS)
+    for split in ("train", "val"):
+        if any(str(action) not in allowed for action in meta[split]):
+            return None
+        try:
+            classes = {
+                path.name for path in (dataset_dir / split).iterdir() if path.is_dir()
+            }
+        except OSError:
+            return None
+        if any(name not in allowed for name in classes):
+            return None
     meta = dict(meta)
     meta["dataset_dir"] = str(dataset_dir)
     meta["datasets"] = list(meta.get("datasets") or [])

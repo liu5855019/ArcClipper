@@ -51,7 +51,7 @@ class PlayersEditorDialog(QDialog):
     def __init__(self, export_dir: str | Path, parent=None) -> None:
         super().__init__(parent)
         self._export_dir = Path(export_dir)
-        # 打开编辑界面时先把六个动作文件夹建好，归类时直接往里放。
+        # 打开编辑界面时先把五个动作文件夹建好，归类时直接往里放。
         try:
             for action in ACTIONS:
                 (self._export_dir / action).mkdir(parents=True, exist_ok=True)
