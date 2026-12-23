@@ -23,6 +23,11 @@ DUPLICATES_DIR = "_duplicates"
 # 感知哈希汉明距离阈值：0 只去几乎相同的图，5 能去掉同一人连续帧的近似裁剪。
 DEDUPE_THRESHOLD = 5
 
+# 导出方式：direct 全部放根目录待编辑；predicted 按预测动作直接归档；
+# confident 可信度大于阈值的按预测动作归档，其余留在根目录待编辑。
+EXPORT_MODES = ("direct", "predicted", "confident")
+CONFIDENCE_THRESHOLD = 0.9
+
 Progress = Callable[[int, int], None]
 
 # 编辑界面固定的动作类别，other 用于人工归到无法判断的图片。
@@ -229,8 +234,17 @@ def export_players(
     stem: str,
     progress: Progress | None = None,
     cancelled: Callable[[], bool] | None = None,
+    mode: str = "direct",
+    min_conf: float = CONFIDENCE_THRESHOLD,
 ) -> dict:
-    """从动作分类结果导出每帧每名运动员的裁剪图和 labels.json 到数据集目录。"""
+    """从动作分类结果导出每帧每名运动员的裁剪图和 labels.json 到数据集目录。
+
+    mode="direct" 全部放在数据集根目录待编辑；"predicted" 按预测动作放进
+    对应动作文件夹，无法识别预测的留在根目录；"confident" 只把可信度大于
+    min_conf 且预测动作有效的图片放进对应动作文件夹，其余留在根目录待编辑。
+    """
+    if mode not in EXPORT_MODES:
+        raise ValueError(f"未知导出模式：{mode}")
     action_source = Path(action_source)
     out_dir = Path(out_dir)
     if not action_source.is_file():
@@ -246,6 +260,7 @@ def export_players(
     out_dir.mkdir(parents=True, exist_ok=True)
     labels: list[dict] = []
     processed = 0
+    filed = 0
     skipped_no_image = 0
     skipped_bad_box = 0
     skipped_write = 0
@@ -263,6 +278,9 @@ def export_players(
             for person_index, person in enumerate(people):
                 if cancelled is not None and cancelled():
                     raise _Cancelled
+                action = person.get("action")
+                action_known = isinstance(action, str) and action in ACTIONS
+                conf = person.get("action_conf")
                 pid = _person_id(person, person_index)
                 if img is None:
                     skipped_no_image += 1
@@ -272,18 +290,31 @@ def export_players(
                         skipped_bad_box += 1
                     else:
                         filename = f"{stem}_{frame_no:06d}_p{pid}.jpg"
-                        target = out_dir / filename
+                        auto_file = action_known and mode != "direct"
+                        if mode == "confident":
+                            auto_file = auto_file and (
+                                not isinstance(conf, bool)
+                                and isinstance(conf, (int, float))
+                                and float(conf) > min_conf
+                            )
+                        folder = _safe_dir_name(action) if auto_file else ""
+                        target = out_dir / folder / filename if folder else out_dir / filename
+                        if folder:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                        file_rel = f"{folder}/{filename}" if folder else filename
                         if cv2.imwrite(
                             str(target), crop,
                             [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY],
                         ):
                             labels.append({
-                                "file": filename,
+                                "file": file_rel,
                                 "frame_index": frame_no,
                                 "pn": f"p{pid}",
-                                "action": person.get("action"),
-                                "action_conf": person.get("action_conf"),
+                                "action": action,
+                                "action_conf": conf,
                             })
+                            if folder:
+                                filed += 1
                         else:
                             skipped_write += 1
                 processed += 1
@@ -305,6 +336,8 @@ def export_players(
         "out_dir": out_dir,
         "saved": len(labels),
         "total": total,
+        "mode": mode,
+        "filed": filed,
         "skipped_no_image": skipped_no_image,
         "skipped_bad_box": skipped_bad_box,
         "skipped_write": skipped_write,

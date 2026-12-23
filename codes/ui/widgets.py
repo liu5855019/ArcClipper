@@ -84,11 +84,20 @@ class _ExportThread(QThread):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, action_source: Path, out_dir: Path, stem: str, parent=None) -> None:
+    def __init__(
+        self,
+        action_source: Path,
+        out_dir: Path,
+        stem: str,
+        parent=None,
+        *,
+        mode: str = "direct",
+    ) -> None:
         super().__init__(parent)
         self._action_source = Path(action_source)
         self._out_dir = Path(out_dir)
         self._stem = stem
+        self._mode = mode
 
     def run(self) -> None:
         try:
@@ -100,6 +109,7 @@ class _ExportThread(QThread):
                 self._stem,
                 progress=self.progress.emit,
                 cancelled=self.isInterruptionRequested,
+                mode=self._mode,
             )
         except Exception as exc:  # noqa: BLE001 - 通过信号把原因交回界面
             self.failed.emit(f"{type(exc).__name__}: {exc}")

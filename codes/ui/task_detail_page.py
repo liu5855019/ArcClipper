@@ -41,6 +41,7 @@ from codes.pipeline import task as task_store
 from codes.pipeline.config import PipelineConfig
 from codes.pipeline.export_dataset import (
     ACTION_ZH,
+    CONFIDENCE_THRESHOLD,
     DEDUPE_THRESHOLD,
     DUPLICATES_DIR,
     RECOMMENDED_RATIOS,
@@ -764,6 +765,8 @@ class TaskDetailPageMixin:
         result_row.addWidget(self.detail_annotated_btn)
         self.detail_players_export_btn = QPushButton("导出数据集")
         self.detail_players_export_btn.setToolTip(
+            "点击后选择导出方式：直接导出 / 按预测结果导出 / "
+            f"按大于 {CONFIDENCE_THRESHOLD:g} 可信度导出。\n"
             "读取动作分类结果，把每帧每名运动员裁剪后导出到 输出目录\\datasets\\<视频名>_dataset 文件夹，\n"
             "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
         )
@@ -1295,11 +1298,47 @@ class TaskDetailPageMixin:
             tip = "还没有动作分类结果，先完成「动作分类」阶段。"
         else:
             tip = (
+                "点击后选择导出方式：直接导出 / 按预测结果导出 / "
+                f"按大于 {CONFIDENCE_THRESHOLD:g} 可信度导出。\n"
                 "读取动作分类结果，把每帧每名运动员裁剪后导出到\n"
                 f"{dataset_dir(out_root, dataset_name)} 文件夹，\n"
                 "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
             )
         self.detail_players_export_btn.setToolTip(tip)
+
+    def _ask_export_mode(self) -> str | None:
+        """点击导出后让用户选择导出方式；关闭或取消返回 None。"""
+        box = QMessageBox(self)
+        box.setWindowTitle("导出数据集")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("请选择导出方式：")
+        box.setInformativeText(
+            "直接导出：全部裁剪图放到数据集根目录，逐张手动编辑分类。\n"
+            "按预测结果导出：按动作预测结果直接放进对应动作文件夹。\n"
+            f"按大于 {CONFIDENCE_THRESHOLD:g} 可信度导出：预测可信度大于 "
+            f"{CONFIDENCE_THRESHOLD:g} 的按预测结果放进对应动作文件夹，"
+            "其余的留在根目录待编辑。"
+        )
+        direct_btn = box.addButton("直接导出", QMessageBox.ButtonRole.ActionRole)
+        predicted_btn = box.addButton(
+            "按预测结果导出", QMessageBox.ButtonRole.ActionRole
+        )
+        confident_btn = box.addButton(
+            f"按大于 {CONFIDENCE_THRESHOLD:g} 可信度导出",
+            QMessageBox.ButtonRole.ActionRole,
+        )
+        cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(direct_btn)
+        box.setEscapeButton(cancel_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is direct_btn:
+            return "direct"
+        if clicked is predicted_btn:
+            return "predicted"
+        if clicked is confident_btn:
+            return "confident"
+        return None
 
     def _export_players(self) -> None:
         if self._detail_task_path is None:
@@ -1333,8 +1372,11 @@ class TaskDetailPageMixin:
                 self, "导出数据集", "还没有动作分类结果，先完成「动作分类」阶段。"
             )
             return
+        mode = self._ask_export_mode()
+        if mode is None:
+            return
 
-        thread = _ExportThread(action_source, out_dir, stem, self)
+        thread = _ExportThread(action_source, out_dir, stem, self, mode=mode)
         self._export_thread = thread
         self._refresh_export_buttons()
         self._set_footer_status(
@@ -1367,6 +1409,36 @@ class TaskDetailPageMixin:
             return
         out_dir = Path(result["out_dir"])
         saved = int(result.get("saved") or 0)
+        mode = str(result.get("mode") or "direct")
+        filed = int(result.get("filed") or 0)
+        threshold_text = f"{CONFIDENCE_THRESHOLD:g}"
+        if mode == "predicted":
+            pending = max(saved - filed, 0)
+            if pending:
+                text = (
+                    f"已按预测结果导出 {saved} 张裁剪图（{filed} 张已归入对应动作文件夹，"
+                    f"{pending} 张未识别预测、留在根目录待编辑）并生成 labels.json：\n{out_dir}"
+                )
+            else:
+                text = (
+                    f"已按预测结果导出 {saved} 张裁剪图（已全部归入对应动作文件夹）"
+                    f"并生成 labels.json：\n{out_dir}"
+                )
+        elif mode == "confident":
+            pending = max(saved - filed, 0)
+            if pending:
+                text = (
+                    f"已按可信度大于 {threshold_text} 导出 {saved} 张裁剪图（{filed} 张已归入"
+                    f"对应动作文件夹，{pending} 张留在根目录待编辑）并生成 labels.json：\n"
+                    f"{out_dir}"
+                )
+            else:
+                text = (
+                    f"已按可信度大于 {threshold_text} 导出 {saved} 张裁剪图"
+                    f"（已全部归入对应动作文件夹）并生成 labels.json：\n{out_dir}"
+                )
+        else:
+            text = f"已导出 {saved} 张裁剪图并生成 labels.json：\n{out_dir}"
         skipped = []
         if result.get("skipped_no_image"):
             skipped.append(f"读取不到帧图片 {result['skipped_no_image']} 个")
@@ -1374,7 +1446,6 @@ class TaskDetailPageMixin:
             skipped.append(f"bbox 无效 {result['skipped_bad_box']} 个")
         if result.get("skipped_write"):
             skipped.append(f"写入失败 {result['skipped_write']} 个")
-        text = f"已导出 {saved} 张裁剪图并生成 labels.json：\n{out_dir}"
         if skipped:
             text += "\n\n跳过：" + "，".join(skipped)
 
