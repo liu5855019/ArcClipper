@@ -3,7 +3,8 @@
 # 1) 训练数据集：扫描 {输出目录}/datasets/*_dataset，指定哪些视频作为验证集，
 #    一次性生成持久化的 {输出目录}/training_data；生成后编辑器隐藏，只展示只读摘要；
 # 2) 训练参数与日志：设置训练参数、启动/取消训练、查看结果和详细日志。
-# 训练只输出 best.pt，不会自动替换 models/player_action.pt。
+# 训练保留 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳），
+# 不会自动替换 models/player_action.pt。
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -38,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from codes.pipeline import task as task_store
-from codes.pipeline.export_dataset import ACTION_ZH, ACTIONS
+from codes.pipeline.export_dataset import ACTION_ZH, ACTIONS, RECOMMENDED_RATIOS
 from codes.pipeline.paths import default_train_base_model
 from codes.pipeline.train_action import (
     DEFAULT_ACCUMULATE,
@@ -52,7 +54,7 @@ from codes.pipeline.train_action import (
     DEFAULT_WEIGHT_DECAY,
     DEFAULT_WORKERS,
     MAX_AUGMENT_PER_IMAGE,
-    augment_lines,
+    MAX_REDUCE_RATIO,
     delete_prepared_dataset,
     fmt_percent,
     load_prepared_dataset,
@@ -61,7 +63,6 @@ from codes.pipeline.train_action import (
     plan_problem,
     plan_split,
     prepared_dataset_dir,
-    resample_lines,
     scan_datasets,
 )
 from codes.ui.common import STATUS_COLORS, _fmt_duration, _page_header
@@ -103,6 +104,7 @@ class TrainPageMixin:
         self._train_run_dir: Path | None = None
         self._train_log_path: Path | None = None
         self._train_best: Path | None = None
+        self._train_best_macro: Path | None = None
         self._train_result: dict | None = None
         self._train_error: str | None = None
         self._train_error_traceback = ""
@@ -127,8 +129,8 @@ class TrainPageMixin:
         layout.addWidget(_page_header(
             "训练",
             "先在『训练数据集』页把 datasets 下已整理的动作数据集整理一次并指定验证视频；"
-            "之后直接在『训练参数与日志』页训练。训练只输出 best.pt，"
-            "不会自动替换 models/player_action.pt。",
+            "之后直接在『训练参数与日志』页训练。训练会保留 best.pt（Top-1 最佳）"
+            "与 best_macro_f1.pt（Macro-F1 最佳），不会自动替换 models/player_action.pt。",
         ))
 
         self.train_tabs = QTabWidget()
@@ -212,26 +214,6 @@ class TrainPageMixin:
         self.train_preview.setStyleSheet("color:#57606a;")
         layout.addWidget(self.train_preview)
 
-        ratio_row = QHBoxLayout()
-        self.train_play_ratio = QCheckBox("按打球比例生成数据集")
-        self.train_play_ratio.setChecked(False)
-        self.train_play_ratio.setToolTip(
-            "勾选后只缩减训练集：以训练集里全部『打球』图片占 25% 为基准"
-            "推算目标总量，各类配额按推荐比例（发球 11%、打球 25%、准备打球 18%、"
-            "站立 31%、其他 15%）计算；只删除超过配额的多数类，不复制少数类。\n"
-            "删除时按来源数据集数量占比分层分配保留名额，再在每个来源数据集内用固定"
-            "随机种子抽样；datasets 里的源图片不会被删除。验证集始终保留全量。"
-        )
-        self.train_play_ratio.toggled.connect(self._on_play_ratio_toggled)
-        ratio_row.addWidget(self.train_play_ratio)
-        ratio_note = QLabel("仅缩减训练集超标的多数类；验证集保留全量")
-        ratio_note.setStyleSheet("color:#8c959f; font-size:11px;")
-        ratio_note.setWordWrap(True)
-        ratio_note.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-        )
-        ratio_row.addWidget(ratio_note, 1)
-        layout.addLayout(ratio_row)
         layout.addWidget(self._build_train_augment_box())
 
         bottom = QHBoxLayout()
@@ -251,54 +233,107 @@ class TrainPageMixin:
         return box
 
     def _build_train_augment_box(self) -> QGroupBox:
-        box = QGroupBox(
-            f"少数类图片属性增强（仅训练集，每张原图最多 +{MAX_AUGMENT_PER_IMAGE} 个变体）"
-        )
+        box = QGroupBox("少数类图片属性增强")
         layout = QVBoxLayout(box)
-        layout.setSpacing(6)
+        layout.setSpacing(8)
+
+        ratio_text = " · ".join(
+            f"{ACTION_ZH.get(action, action)} "
+            f"{fmt_percent(RECOMMENDED_RATIOS.get(action, 0.0))}"
+            for action in ACTIONS
+        )
+        ratio_hint = QLabel(f"数据集推荐比例：{ratio_text}")
+        ratio_hint.setStyleSheet("color:#8c959f; font-size:11px;")
+        ratio_hint.setWordWrap(True)
+        ratio_hint.setToolTip(
+            "这是各类别在数据集中的推荐占比，用于计算各类别的推荐增强比例；"
+            "实际调整比例可在每类输入框中修改。"
+        )
+        layout.addWidget(ratio_hint)
+
+        subtitle = QLabel(
+            "仅训练集 · 正数生成属性增强副本（每张原图最多 "
+            f"+{MAX_AUGMENT_PER_IMAGE} 个），负数减少训练图片"
+            f"（最多 -{MAX_REDUCE_RATIO * 100:.0f}%，至少保留 1 张）"
+        )
+        subtitle.setStyleSheet("color:#8c959f; font-size:11px;")
+        subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(4)
-        self.train_augment_info_labels: dict[str, QLabel] = {}
-        self.train_augment_added_labels: dict[str, QLabel] = {}
-        self.train_augment_spinboxes: dict[str, QDoubleSpinBox] = {}
-        for index, action in enumerate(ACTIONS):
-            row = index % 3
-            offset = (index // 3) * 4
-            info = QLabel("")
-            info.setStyleSheet("color:#57606a; font-size:11px;")
-            info.setSizePolicy(
-                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(5)
+        headers = ("类别", "当前", "调整比例", "调整后", "占训练集")
+        for column, text in enumerate(headers):
+            header = QLabel(text)
+            header.setStyleSheet("color:#8c959f; font-size:11px;")
+            header.setAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                if column == 0
+                else Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
-            info.setToolTip(
-                "推荐增加比例按当前训练集数量与推荐类别占比计算；"
-                f"实际增加比例可修改，范围 0%~{MAX_AUGMENT_PER_IMAGE * 100:.0f}%。"
+            grid.addWidget(header, 0, column)
+
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setFrameShadow(QFrame.Shadow.Plain)
+        line.setStyleSheet("color:#d8dee4;")
+        grid.addWidget(line, 1, 0, 1, len(headers))
+
+        self.train_augment_current_labels: dict[str, QLabel] = {}
+        self.train_augment_after_labels: dict[str, QLabel] = {}
+        self.train_augment_percent_labels: dict[str, QLabel] = {}
+        self.train_augment_spinboxes: dict[str, QDoubleSpinBox] = {}
+        for row, action in enumerate(ACTIONS, start=2):
+            name = QLabel(ACTION_ZH.get(action, action))
+            name.setStyleSheet("font-weight:600; color:#24292f;")
+            current = QLabel("-")
+            current.setStyleSheet("color:#57606a;")
+            current.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
             spin = QDoubleSpinBox()
             spin.setDecimals(1)
-            spin.setRange(0.0, float(MAX_AUGMENT_PER_IMAGE * 100))
+            spin.setRange(
+                -float(MAX_REDUCE_RATIO * 100),
+                float(MAX_AUGMENT_PER_IMAGE * 100),
+            )
             spin.setSingleStep(10.0)
             spin.setSuffix("%")
             spin.setKeyboardTracking(False)
             spin.setValue(0.0)
+            spin.setAlignment(Qt.AlignmentFlag.AlignRight)
+            spin.setMinimumWidth(92)
             spin.setToolTip(
-                "该类别训练集生成多少比例的属性增强副本；例如 200% 表示每张原图 +2 个变体，"
-                "50% 表示约一半原图各 +1 个变体。每张原图最多 +2 个。"
+                "正数：生成属性增强副本，例如 200% 表示每张原图 +2 个变体，"
+                "50% 表示约一半原图各 +1 个；负数：减少该类别训练图片，"
+                "例如 -20% 表示删除约 20%，最多 -100%，且至少保留 1 张。"
             )
             spin.valueChanged.connect(self._on_augment_ratio_changed)
-            added = QLabel("-")
-            added.setStyleSheet("color:#57606a; font-size:11px;")
-            added.setMinimumWidth(96)
-            self.train_augment_info_labels[action] = info
+            after = QLabel("-")
+            after.setStyleSheet("color:#57606a;")
+            after.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            percent = QLabel("-")
+            percent.setStyleSheet("color:#57606a;")
+            percent.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            self.train_augment_current_labels[action] = current
+            self.train_augment_after_labels[action] = after
+            self.train_augment_percent_labels[action] = percent
             self.train_augment_spinboxes[action] = spin
-            self.train_augment_added_labels[action] = added
-            grid.addWidget(info, row, offset)
-            grid.addWidget(spin, row, offset + 1)
-            grid.addWidget(added, row, offset + 2)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(4, 1)
-        grid.setColumnMinimumWidth(3, 16)
+            grid.addWidget(name, row, 0)
+            grid.addWidget(current, row, 1)
+            grid.addWidget(spin, row, 2)
+            grid.addWidget(after, row, 3)
+            grid.addWidget(percent, row, 4)
+        grid.setColumnStretch(0, 0)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(2, 0)
+        grid.setColumnStretch(3, 1)
+        grid.setColumnStretch(4, 0)
         layout.addLayout(grid)
 
         note_row = QHBoxLayout()
@@ -312,7 +347,9 @@ class TrainPageMixin:
         note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         note_row.addWidget(note, 1)
         self.train_augment_reset_btn = QPushButton("按推荐比例")
-        self.train_augment_reset_btn.setToolTip("把所有类别的增加比例恢复为当前推荐值。")
+        self.train_augment_reset_btn.setToolTip(
+            "把所有类别的调整比例恢复为当前推荐增强比例。"
+        )
         self.train_augment_reset_btn.clicked.connect(self._reset_augment_ratios)
         note_row.addWidget(self.train_augment_reset_btn)
         layout.addLayout(note_row)
@@ -529,7 +566,8 @@ class TrainPageMixin:
         grid.addWidget(self.train_model_label, 6, 1, 1, 3)
 
         note = QLabel(
-            "基础模型固定为 yolo26n-cls.pt，不可修改；训练只输出 best.pt。"
+            "基础模型固定为 yolo26n-cls.pt，不可修改；训练保留 Top-1 最佳 best.pt "
+            "与 Macro-F1 最佳 best_macro_f1.pt。"
             "优化器固定 AdamW；数据增强固定为 run.py 预设。"
         )
         note.setStyleSheet("color:#8c959f; font-size:11px;")
@@ -547,7 +585,8 @@ class TrainPageMixin:
         box = QGroupBox("训练结果")
         layout = QVBoxLayout(box)
         self.train_result_label = QLabel(
-            "训练完成后在这里显示 best.pt 路径；需要时手动复制到 models/player_action.pt。"
+            "训练完成后在这里显示 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳）；"
+            "需要时手动复制到 models/player_action.pt。"
         )
         self.train_result_label.setWordWrap(True)
         self.train_result_label.setSizePolicy(
@@ -564,10 +603,18 @@ class TrainPageMixin:
         self.train_open_dir_btn.clicked.connect(self._open_train_dir)
         row.addWidget(self.train_open_dir_btn)
         row.addStretch(1)
-        self.train_copy_model_btn = QPushButton("复制模型路径")
-        self.train_copy_model_btn.setToolTip("复制 best.pt 的完整路径到剪贴板。")
+        self.train_copy_model_btn = QPushButton("复制 Top-1 路径")
+        self.train_copy_model_btn.setToolTip("复制 best.pt（Top-1 最佳）的完整路径到剪贴板。")
         self.train_copy_model_btn.clicked.connect(self._copy_train_model_path)
         row.addWidget(self.train_copy_model_btn)
+        self.train_copy_macro_model_btn = QPushButton("复制 Macro-F1 路径")
+        self.train_copy_macro_model_btn.setToolTip(
+            "复制 best_macro_f1.pt（Macro-F1 最佳）的完整路径到剪贴板。"
+        )
+        self.train_copy_macro_model_btn.clicked.connect(
+            self._copy_train_macro_model_path
+        )
+        row.addWidget(self.train_copy_macro_model_btn)
         layout.addLayout(row)
         return box
 
@@ -601,21 +648,12 @@ class TrainPageMixin:
     def _usable_train_datasets(self) -> list[dict]:
         return [dataset for dataset in self._train_datasets if dataset.get("usable")]
 
-    def _play_ratio_enabled(self) -> bool:
-        checkbox = getattr(self, "train_play_ratio", None)
-        return bool(checkbox is not None and checkbox.isChecked())
-
-    def _on_play_ratio_toggled(self, _checked: bool) -> None:
-        if self.is_training_running():
-            return
-        self._update_train_preview()
-
     def _augment_ratio_override(self) -> dict[str, float] | None:
         if self._augment_ratios_custom is None:
             return None
         return {
             action: max(
-                0.0,
+                -float(MAX_REDUCE_RATIO),
                 min(
                     float(MAX_AUGMENT_PER_IMAGE),
                     float(self._augment_ratios_custom.get(action, 0.0)),
@@ -648,39 +686,53 @@ class TrainPageMixin:
         try:
             if not isinstance(augment, dict):
                 for action in ACTIONS:
-                    self.train_augment_info_labels[action].setText(
-                        f"{ACTION_ZH.get(action, action)} · 训练 - · 推荐 -"
+                    self.train_augment_current_labels[action].setText("-")
+                    self.train_augment_after_labels[action].setText("-")
+                    self.train_augment_after_labels[action].setStyleSheet(
+                        "color:#57606a;"
                     )
-                    self.train_augment_added_labels[action].setText("-")
+                    self.train_augment_percent_labels[action].setText("-")
                     self.train_augment_spinboxes[action].setEnabled(False)
                 if hasattr(self, "train_augment_reset_btn"):
                     self.train_augment_reset_btn.setEnabled(False)
                 return
-            recommended = augment.get("recommended_ratios") or {}
             ratios = augment.get("ratios") or {}
             before = augment.get("before") or {}
-            added = augment.get("added") or {}
             after = augment.get("after") or {}
+            total_after = sum(
+                max(0, int(after.get(action) or 0)) for action in ACTIONS
+            )
             editable = not self.is_training_running() and self._prepared_meta is None
             for action in ACTIONS:
                 count = int(before.get(action) or 0)
-                rec = float(recommended.get(action) or 0.0)
                 ratio = float(ratios.get(action) or 0.0)
-                added_count = int(added.get(action) or 0)
                 after_count = int(after.get(action) or count)
-                self.train_augment_info_labels[action].setText(
-                    f"{ACTION_ZH.get(action, action)} · 训练 {count} 张 · "
-                    f"推荐 +{fmt_percent(rec)}"
+                delta = after_count - count
+                percent = (
+                    round(after_count * 100.0 / total_after) if total_after > 0 else 0
+                )
+                self.train_augment_current_labels[action].setText(
+                    str(count) if count > 0 else "-"
+                )
+                after_text = str(after_count) if count > 0 else "-"
+                if delta > 0:
+                    after_text += f" (+{delta})"
+                    color = "#1a7f37"
+                elif delta < 0:
+                    after_text += f" (-{abs(delta)})"
+                    color = "#cf222e"
+                else:
+                    color = "#57606a"
+                self.train_augment_after_labels[action].setText(after_text)
+                self.train_augment_after_labels[action].setStyleSheet(
+                    f"color:{color};"
+                )
+                self.train_augment_percent_labels[action].setText(
+                    f"{percent}%" if total_after > 0 and count > 0 else "-"
                 )
                 spin = self.train_augment_spinboxes[action]
                 spin.setValue(round(ratio * 100.0, 1))
                 spin.setEnabled(editable and count > 0)
-                if ratio <= 0:
-                    self.train_augment_added_labels[action].setText(f"→ {after_count} 张")
-                else:
-                    self.train_augment_added_labels[action].setText(
-                        f"+{added_count} → {after_count} 张"
-                    )
             if hasattr(self, "train_augment_reset_btn"):
                 self.train_augment_reset_btn.setEnabled(editable)
         finally:
@@ -868,7 +920,6 @@ class TrainPageMixin:
             plan = plan_split(
                 usable,
                 validation_paths=self._selected_validation_paths(),
-                by_play_ratio=self._play_ratio_enabled(),
                 augment_ratios=self._augment_ratio_override(),
             )
         except Exception as exc:  # noqa: BLE001 - 预览不应让界面崩掉
@@ -900,28 +951,18 @@ class TrainPageMixin:
                 for item in dataset_info
                 if item.get("role") == "val"
             ]
-            train_names = [
-                str(item.get("name") or "")
-                for item in dataset_info
-                if item.get("role") == "train"
-            ]
             lines.append(
                 "验证视频：" + ("、".join(val_names) if val_names else "未选择（请勾选至少一个视频）")
             )
-            if train_names:
-                lines.append("训练视频：" + "、".join(train_names))
         lines.append(
             f"共 {len(dataset_info)} 个数据集 · {total} 张"
             f"（训练 {train_total} / 验证 {val_total}）"
         )
-        lines.append(f"训练集：{_format_counts(train_counts)}")
         lines.append(f"验证集：{_format_counts(val_counts)}")
-        lines.extend(resample_lines(plan.get("resample")))
-        lines.extend(augment_lines(plan.get("augment")))
         for warning in plan.get("warnings") or []:
             lines.append(f"提示：{warning}")
         problem = plan_problem(plan)
-        if problem:
+        if problem and problem != "请至少勾选一个验证视频":
             lines.append(f"无法生成：{problem}")
         self.train_preview.setText("\n".join(lines))
         self.train_preview.setStyleSheet(
@@ -971,8 +1012,6 @@ class TrainPageMixin:
             val_total = sum(int(value or 0) for value in val_counts.values())
             lines.append(f"训练集 {train_total} 张：{_format_counts(train_counts)}")
             lines.append(f"验证集 {val_total} 张：{_format_counts(val_counts)}")
-            lines.extend(resample_lines(meta.get("resample")))
-            lines.extend(augment_lines(meta.get("augment")))
             if meta.get("warnings"):
                 lines.append("提示：" + "；".join(str(item) for item in meta["warnings"]))
             self.train_prepared_summary.setText("\n".join(lines))
@@ -1061,7 +1100,6 @@ class TrainPageMixin:
         can_pick = enabled and len(usable) > 1 and not prepared
         self.train_select_all_btn.setEnabled(can_pick)
         self.train_clear_btn.setEnabled(can_pick)
-        self.train_play_ratio.setEnabled(enabled and not prepared)
         self.train_table.setEnabled(enabled and not prepared)
         augment_editable = enabled and not prepared
         augment_before = (
@@ -1101,6 +1139,9 @@ class TrainPageMixin:
         self.train_copy_model_btn.setEnabled(
             bool(self._train_best and Path(self._train_best).is_file())
         )
+        self.train_copy_macro_model_btn.setEnabled(
+            bool(self._train_best_macro and Path(self._train_best_macro).is_file())
+        )
 
     def _set_train_progress(self, value: int) -> None:
         """训练有独立的进度状态，不能写到当前任务的 task.json。"""
@@ -1136,12 +1177,10 @@ class TrainPageMixin:
             QMessageBox.information(self, "没有可用数据集", "没有找到可训练的数据集。")
             return
 
-        by_play_ratio = self._play_ratio_enabled()
         augment_ratios = self._augment_ratio_override()
         plan = plan_split(
             usable,
             validation_paths=self._selected_validation_paths(),
-            by_play_ratio=by_play_ratio,
             augment_ratios=augment_ratios,
         )
         problem = plan_problem(plan)
@@ -1168,7 +1207,6 @@ class TrainPageMixin:
             "validation_videos": [
                 str(Path(path).resolve()) for path in (plan.get("validation_videos") or [])
             ],
-            "by_play_ratio": by_play_ratio,
             "augment_ratios": (plan.get("augment") or {}).get("ratios"),
             "events": str(events_path),
             "log": str(log_path),
@@ -1191,6 +1229,7 @@ class TrainPageMixin:
         self._train_run_dir = None
         self._train_log_path = log_path
         self._train_best = None
+        self._train_best_macro = None
         self._train_result = None
         self._train_error = None
         self._train_error_traceback = ""
@@ -1350,6 +1389,7 @@ class TrainPageMixin:
         self._train_run_dir = run_dir
         self._train_log_path = log_path
         self._train_best = None
+        self._train_best_macro = None
         self._train_result = None
         self._train_error = None
         self._train_error_traceback = ""
@@ -1363,7 +1403,9 @@ class TrainPageMixin:
 
         self.train_log_path_label.setText(f"日志：{log_path}")
         self.train_log.clear()
-        self.train_result_label.setText("训练进行中，完成后在这里显示 best.pt 路径。")
+        self.train_result_label.setText(
+            "训练进行中，完成后在这里显示 best.pt 与 best_macro_f1.pt 路径。"
+        )
         self.train_result_label.setStyleSheet("color:#57606a;")
         self._set_train_progress(0)
         self._set_train_footer(
@@ -1453,8 +1495,6 @@ class TrainPageMixin:
                 self._refresh_train_log_view()
             else:
                 self._train_result = event
-                best = str(event.get("best") or "")
-                self._train_best = Path(best) if best else None
                 self._show_train_result(event)
                 self._update_train_actions()
         elif kind == "error":
@@ -1659,22 +1699,47 @@ class TrainPageMixin:
         scrollbar = self.train_log.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 
-    def _show_train_result(self, event: dict) -> None:
-        best = str(event.get("best") or "")
-        self._train_best = Path(best) if best else None
-        if not best:
-            self.train_result_label.setText("训练完成，但没有返回 best.pt 路径。")
-            self.train_result_label.setStyleSheet("color:#9a6700;")
-            return
-        lines = [f"best.pt：{best}"]
-        metrics = event.get("metrics") or {}
+    @staticmethod
+    def _train_metric_parts(metrics: dict | None, epoch: object = None) -> list[str]:
+        metrics = metrics if isinstance(metrics, dict) else {}
         parts: list[str] = []
         top1 = metrics.get("metrics/accuracy_top1")
-        top5 = metrics.get("metrics/accuracy_top5")
         if isinstance(top1, (int, float)):
             parts.append(f"Top-1 {float(top1) * 100:.2f}%")
+        macro_f1 = metrics.get("metrics/macro_f1")
+        if isinstance(macro_f1, (int, float)):
+            parts.append(f"Macro-F1 {float(macro_f1) * 100:.2f}%")
+        top5 = metrics.get("metrics/accuracy_top5")
         if isinstance(top5, (int, float)):
             parts.append(f"Top-5 {float(top5) * 100:.2f}%")
+        if isinstance(epoch, (int, float)) and int(epoch) > 0:
+            parts.append(f"第 {int(epoch)} 轮")
+        return parts
+
+    def _show_train_result(self, event: dict) -> None:
+        best = str(event.get("best") or "")
+        macro_best = str(event.get("best_macro_f1") or "")
+        self._train_best = Path(best) if best else None
+        self._train_best_macro = Path(macro_best) if macro_best else None
+        if not best:
+            self.train_result_label.setText("训练完成，但没有返回模型权重路径。")
+            self.train_result_label.setStyleSheet("color:#9a6700;")
+            return
+        lines = [f"best.pt（Top-1 最佳）：{best}"]
+        top1_metrics = event.get("best_top1_metrics") or event.get("metrics") or {}
+        top1_parts = self._train_metric_parts(
+            top1_metrics, event.get("best_top1_epoch")
+        )
+        if top1_parts:
+            lines.append("  " + " · ".join(top1_parts))
+        if macro_best:
+            lines.append(f"best_macro_f1.pt（Macro-F1 最佳）：{macro_best}")
+            macro_parts = self._train_metric_parts(
+                event.get("best_macro_f1_metrics"), event.get("best_macro_f1_epoch")
+            )
+            if macro_parts:
+                lines.append("  " + " · ".join(macro_parts))
+        parts: list[str] = []
         elapsed = event.get("elapsed")
         if elapsed is not None:
             parts.append(f"用时 {elapsed} 秒")
@@ -1693,7 +1758,7 @@ class TrainPageMixin:
             ]
             if val_names:
                 lines.append("验证视频：" + "、".join(val_names))
-        lines.append("未自动替换 models/player_action.pt；需要时手动复制上面的 best.pt。")
+        lines.append("未自动替换 models/player_action.pt；需要时手动复制上面的模型权重。")
         self.train_result_label.setText("\n".join(lines))
         self.train_result_label.setStyleSheet("color:#1a7f37;")
 
@@ -1707,15 +1772,31 @@ class TrainPageMixin:
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(run_dir)))
 
-    def _copy_train_model_path(self) -> None:
-        if not self._train_best or not Path(self._train_best).is_file():
+    def _copy_train_path(
+        self, path: Path | None, button: QPushButton, default_text: str
+    ) -> None:
+        if not path or not Path(path).is_file():
             return
-        QApplication.clipboard().setText(str(self._train_best))
-        self.train_copy_model_btn.setText("已复制模型路径")
-        QTimer.singleShot(1200, self._reset_train_copy_text)
+        QApplication.clipboard().setText(str(path))
+        button.setText("已复制模型路径")
+        QTimer.singleShot(
+            1200, lambda: self._reset_train_copy_text(button, default_text)
+        )
 
-    def _reset_train_copy_text(self) -> None:
+    def _copy_train_model_path(self) -> None:
+        self._copy_train_path(
+            self._train_best, self.train_copy_model_btn, "复制 Top-1 路径"
+        )
+
+    def _copy_train_macro_model_path(self) -> None:
+        self._copy_train_path(
+            self._train_best_macro,
+            self.train_copy_macro_model_btn,
+            "复制 Macro-F1 路径",
+        )
+
+    def _reset_train_copy_text(self, button: QPushButton, default_text: str) -> None:
         try:
-            self.train_copy_model_btn.setText("复制模型路径")
+            button.setText(default_text)
         except RuntimeError:  # 窗口已经关掉了
             pass
