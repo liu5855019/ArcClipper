@@ -78,7 +78,7 @@ class _PreviewThread(QThread):
             self.ready.emit(folder)
 
 class _ExportThread(QThread):
-    """在后台把运动员裁剪图和标签导出到 {output}/datasets/{视频名}_dataset 文件夹，避免界面卡死。"""
+    """在后台把运动员裁剪图和标签导出到按运动项目区分的 *_datasets/{视频名}_dataset，避免界面卡死。"""
 
     progress = Signal(int, int)
     done = Signal(object)

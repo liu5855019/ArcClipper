@@ -1,6 +1,7 @@
 # codes/ui/train_page.py
 # 训练页分两个标签页：
-# 1) 训练数据集：扫描 {输出目录}/datasets/*_dataset，指定哪些视频作为验证集，
+# 1) 训练数据集：扫描 {输出目录}/tt_datasets/*_dataset、{输出目录}/dmt_datasets/*_dataset
+#    （兼容旧版 {输出目录}/datasets/*_dataset），指定哪些视频作为验证集，
 #    一次性生成持久化的 {输出目录}/training_data；生成后编辑器隐藏，只展示只读摘要；
 # 2) 训练参数与日志：设置训练参数、启动/取消训练、查看结果和详细日志。
 # 训练保留 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳），
@@ -40,7 +41,12 @@ from PySide6.QtWidgets import (
 )
 
 from codes.pipeline import task as task_store
-from codes.pipeline.export_dataset import ACTION_ZH, ACTIONS, RECOMMENDED_RATIOS
+from codes.pipeline.export_dataset import (
+    ACTION_ZH,
+    ACTIONS,
+    RECOMMENDED_RATIOS,
+    dataset_export_roots,
+)
 from codes.pipeline.paths import default_train_base_model
 from codes.pipeline.train_action import (
     DEFAULT_ACCUMULATE,
@@ -152,7 +158,7 @@ class TrainPageMixin:
 
         layout.addWidget(_page_header(
             "训练",
-            "先在『训练数据集』页把 datasets 下已整理的动作数据集整理一次并指定验证视频；"
+            "先在『训练数据集』页把 tt_datasets / dmt_datasets 下已整理的动作数据集整理一次并指定验证视频；"
             "之后直接在『训练参数与日志』页训练。训练会保留 best.pt（Top-1 最佳）"
             "与 best_macro_f1.pt（Macro-F1 最佳），不会自动替换 models/player_action.pt。",
         ))
@@ -264,7 +270,7 @@ class TrainPageMixin:
         title = QLabel("训练集类别平衡（属性增强 / 减少图片）")
         title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         title.setToolTip(
-            "1. 只写入整理后的训练集，不改动 datasets 源图；验证集保留全量。\n"
+            "1. 只写入整理后的训练集，不改动 tt_datasets / dmt_datasets 源图；验证集保留全量。\n"
             "2. 增强只做亮度/对比度/饱和度/色相/轻微模糊噪点等属性变化。\n"
             "3. 生成时按固定随机种子均匀分给不同原图。"
         )
@@ -416,7 +422,7 @@ class TrainPageMixin:
         bottom = QHBoxLayout()
         note = QLabel(
             "已整理的训练数据集会持久保存，后续训练直接复用，不再重复整理。"
-            "加入新导出的数据集或更改验证视频时，可重新整理（只删除整理结果，不影响 datasets 里的源图片）。"
+            "加入新导出的数据集或更改验证视频时，可重新整理（只删除整理结果，不影响导出数据集里的源图片）。"
         )
         note.setStyleSheet("color:#8c959f; font-size:11px;")
         note.setWordWrap(True)
@@ -799,8 +805,8 @@ class TrainPageMixin:
             return
         previous = self._selected_validation_paths()
         root = self._train_root_dir()
-        datasets_dir = root / "datasets"
-        self.train_dir_label.setText(f"数据集目录：{datasets_dir}")
+        export_dirs = "、".join(str(path) for path in dataset_export_roots(root))
+        self.train_dir_label.setText(f"数据集目录：{export_dirs}")
         self._train_scan_error = ""
         try:
             datasets = scan_datasets(root)
@@ -933,9 +939,10 @@ class TrainPageMixin:
         usable = self._usable_train_datasets()
         if not self._train_datasets:
             self._train_plan = None
+            root = self._train_root_dir()
             self.train_preview.setText(
                 "没有找到 *_dataset 数据集。请先在任务详情里点『导出数据集』，"
-                f"导出到 {self._train_root_dir() / 'datasets'}。"
+                f"导出到 {root / 'tt_datasets'}（乒乓球）或 {root / 'dmt_datasets'}（羽毛球）。"
             )
             self.train_preview.setStyleSheet("color:#6e7781;")
             self._sync_augment_controls(None)
@@ -1320,7 +1327,7 @@ class TrainPageMixin:
         answer = QMessageBox.question(
             self,
             "重新整理训练数据集",
-            "将删除已整理的训练数据集（不会删除 datasets 目录里的源图片），"
+            "将删除已整理的训练数据集（不会删除导出数据集目录里的源图片），"
             "之后需要重新选择验证视频并生成。\n\n确定重新整理吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

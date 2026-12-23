@@ -111,9 +111,9 @@ class PipelineConfig:
                 problems.append(f"{label}不能为负数")
 
         if not self.action_model:
-            problems.append("没有指定乒乓球动作预测模型（tt_action.pt）")
+            problems.append("没有指定动作预测模型")
         elif not Path(self.action_model).is_file():
-            problems.append(f"乒乓球动作预测模型不存在: {self.action_model}")
+            problems.append(f"动作预测模型不存在: {self.action_model}")
 
         if not self.detect_model:
             problems.append("没有指定人物检测模型（yolo26n.pt）")

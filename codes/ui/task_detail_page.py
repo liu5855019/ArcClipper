@@ -691,7 +691,9 @@ class TaskDetailPageMixin:
         self.detail_start_btn.clicked.connect(self._resume_task)
         header.addWidget(self.detail_start_btn)
         self.detail_edit_btn = QPushButton("编辑任务")
-        self.detail_edit_btn.setToolTip("载入这个任务的选区和参数，在任务页修改后重新开始；视频地址不可改。")
+        self.detail_edit_btn.setToolTip(
+            "载入这个任务的选区和参数，在任务页修改后重新开始；视频地址和运动项目不可改。"
+        )
         self.detail_edit_btn.clicked.connect(self._edit_task)
         header.addWidget(self.detail_edit_btn)
         self.detail_cancel_btn = QPushButton("取消任务")
@@ -767,7 +769,8 @@ class TaskDetailPageMixin:
         self.detail_players_export_btn.setToolTip(
             "点击后选择导出方式：直接导出 / 按预测结果导出 / "
             f"按大于 {CONFIDENCE_THRESHOLD:g} 可信度导出。\n"
-            "读取动作分类结果，把每帧每名运动员裁剪后导出到 输出目录\\datasets\\<视频名>_dataset 文件夹，\n"
+            "读取动作分类结果，把每帧每名运动员裁剪后按运动项目导出到 输出目录\\tt_datasets（乒乓球）"
+            "或 dmt_datasets（羽毛球）下的 <视频名>_dataset 文件夹，\n"
             "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
         )
         self.detail_players_export_btn.clicked.connect(self._export_players)
@@ -839,7 +842,7 @@ class TaskDetailPageMixin:
             return
 
         cfg = PipelineConfig.from_dict(task.get("config") or {})
-        self._apply_global_models(cfg)
+        self._apply_global_models(cfg, task_store.task_sport(task))
         cfg.video_path = video_path
         cfg.work_dir = str(Path(self._detail_task_path).parent)
         roi = task.get("roi") or cfg.roi
@@ -1273,7 +1276,8 @@ class TaskDetailPageMixin:
         stem = _task_stem(task)
         out_root = self._out_root()
         dataset_name = work.name
-        export_dir = players_export_dir(out_root, dataset_name)
+        sport = task_store.task_sport(task)
+        export_dir = players_export_dir(out_root, dataset_name, sport)
         if export_dir is not None:
             self.detail_players_export_btn.hide()
             self.detail_players_edit_btn.show()
@@ -1284,7 +1288,8 @@ class TaskDetailPageMixin:
         self.detail_players_export_btn.show()
         frames = bool(_stage_artifacts(work, stem, "frames", task.get("config") or {}))
         action_ok = (work / f"{stem}_3_classify_action.json").is_file()
-        dataset_exists = dataset_dir(out_root, dataset_name).exists()
+        target_dir = dataset_dir(out_root, dataset_name, sport)
+        dataset_exists = target_dir.exists()
         self.detail_players_export_btn.setEnabled(
             not blocked and frames and action_ok and not dataset_exists
         )
@@ -1301,7 +1306,7 @@ class TaskDetailPageMixin:
                 "点击后选择导出方式：直接导出 / 按预测结果导出 / "
                 f"按大于 {CONFIDENCE_THRESHOLD:g} 可信度导出。\n"
                 "读取动作分类结果，把每帧每名运动员裁剪后导出到\n"
-                f"{dataset_dir(out_root, dataset_name)} 文件夹，\n"
+                f"{target_dir} 文件夹，\n"
                 "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
             )
         self.detail_players_export_btn.setToolTip(tip)
@@ -1354,7 +1359,7 @@ class TaskDetailPageMixin:
             return
         work = Path(self._detail_task_path).parent
         stem = _task_stem(task)
-        out_dir = dataset_dir(self._out_root(), work.name)
+        out_dir = dataset_dir(self._out_root(), work.name, task_store.task_sport(task))
         if out_dir.exists():
             QMessageBox.information(
                 self, "导出数据集",
@@ -1477,7 +1482,10 @@ class TaskDetailPageMixin:
         if self._detail_task_path is None:
             return
         work = Path(self._detail_task_path).parent
-        export_dir = players_export_dir(self._out_root(), work.name)
+        task = self._task_by_path.get(self._detail_task_path) or {}
+        export_dir = players_export_dir(
+            self._out_root(), work.name, task_store.task_sport(task)
+        )
         if export_dir is None:
             QMessageBox.information(self, "还没有导出结果", "先点「导出数据集」。")
             return

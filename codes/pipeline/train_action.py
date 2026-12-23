@@ -1,7 +1,8 @@
 # codes/pipeline/train_action.py
 # 训练动作分类模型：
-# 1) 在训练页「训练数据集」里把 {output}/datasets/*_dataset 整理为持久化的
-#    {output}/training_data/{train,val}/<action>/，并写入 meta.json；
+# 1) 在训练页「训练数据集」里把 {output}/tt_datasets/*_dataset、
+#    {output}/dmt_datasets/*_dataset（以及旧版 {output}/datasets/*_dataset）
+#    整理为持久化的 {output}/training_data/{train,val}/<action>/，并写入 meta.json；
 # 2) 训练时直接复用已整理的数据集，用 Ultralytics 微调分类模型；
 #    训练结果保留 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳），
 #    不自动替换 models/player_action.pt。
@@ -33,7 +34,14 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from .export_dataset import ACTION_ZH, ACTIONS, IMAGE_SUFFIXES, RECOMMENDED_RATIOS
+from .export_dataset import (
+    ACTION_ZH,
+    ACTIONS,
+    IMAGE_SUFFIXES,
+    LEGACY_DATASET_DIR_NAME,
+    RECOMMENDED_RATIOS,
+    dataset_export_roots,
+)
 from .paths import default_train_base_model
 from .worker import _Emitter, _Redirect, _WorkerHooks
 
@@ -72,7 +80,7 @@ AUGMENT_PRESET = {
     "hsv_v": 0.4,
 }
 
-# 持久化训练数据集：放在输出根目录下但不是 datasets/*_dataset，避免被 scan_datasets 当成源视频。
+# 持久化训练数据集：放在输出根目录下但不是导出数据集目录，避免被 scan_datasets 当成源视频。
 PREPARED_DATASET_DIRNAME = "training_data"
 PREPARED_META_FILENAME = "meta.json"
 # 版本 3：pick_ball 并入 standup，并移除按打球比例删减训练集，旧版整理结果需重新生成。
@@ -184,17 +192,23 @@ def scan_dataset(folder: str | Path) -> dict:
 
 
 def scan_datasets(output_root: str | Path) -> list[dict]:
-    """扫描 {output_root}/datasets 下所有 *_dataset 文件夹。"""
-    root = Path(output_root) / "datasets"
-    if not root.is_dir():
-        return []
-    try:
-        folders = sorted(
-            (path for path in root.iterdir() if path.is_dir() and path.name.endswith("_dataset")),
-            key=lambda path: path.name.lower(),
-        )
-    except OSError:
-        return []
+    """扫描 tt_datasets / dmt_datasets（以及旧版 datasets）下所有 *_dataset 文件夹。"""
+    roots = dataset_export_roots(output_root)
+    legacy = Path(output_root) / LEGACY_DATASET_DIR_NAME
+    if legacy.is_dir():
+        roots.append(legacy)
+    folders: list[Path] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            folders.extend(
+                path for path in root.iterdir()
+                if path.is_dir() and path.name.endswith("_dataset")
+            )
+        except OSError:
+            continue
+    folders.sort(key=lambda path: (path.name.lower(), str(path).lower()))
     return [scan_dataset(folder) for folder in folders]
 
 
@@ -959,7 +973,10 @@ def build_prepared_dataset(
     final_dir = prepared_dataset_dir(root)
     usable = [dataset for dataset in scan_datasets(root) if dataset.get("usable")]
     if not usable:
-        raise RuntimeError(f"没有可用的训练数据集：请先把视频导出到 {root / 'datasets'}。")
+        raise RuntimeError(
+            "没有可用的训练数据集：请先把视频导出到 "
+            f"{root / 'tt_datasets'}（乒乓球）或 {root / 'dmt_datasets'}（羽毛球）。"
+        )
     plan = plan_split(
         usable,
         validation_paths=validation_paths,
@@ -1081,7 +1098,7 @@ def load_prepared_dataset(output_root: str | Path) -> dict | None:
 
 
 def delete_prepared_dataset(output_root: str | Path) -> bool:
-    """删除已整理的训练数据集（只删 training_data，不删除 datasets 源数据）。"""
+    """删除已整理的训练数据集（只删 training_data，不删除导出数据集源数据）。"""
     path = prepared_dataset_dir(_resolved_path(output_root))
     if not path.exists():
         return False
@@ -1834,7 +1851,8 @@ def prepare_main(job_path: str) -> int:
         usable = [dataset for dataset in scan_datasets(output_root) if dataset.get("usable")]
         if not usable:
             raise RuntimeError(
-                f"没有可用的训练数据集：请先把视频导出到 {output_root / 'datasets'}。"
+                "没有可用的训练数据集：请先把视频导出到 "
+                f"{output_root / 'tt_datasets'}（乒乓球）或 {output_root / 'dmt_datasets'}（羽毛球）。"
             )
         plan = plan_split(
             usable,

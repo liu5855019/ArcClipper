@@ -32,6 +32,7 @@ from codes.pipeline.paths import (
     project_root,
 )
 from codes.pipeline.selfcheck import check_environment
+from codes.pipeline.task import SPORT_BADMINTON, normalize_sport
 from codes.ui.common import _page_header
 from codes.ui.params_panel import ParamsPanel
 
@@ -159,7 +160,7 @@ class SettingsPageMixin:
             3, "羽毛球动作预测模型", self.badminton_action_model_edit,
             self.badminton_action_model_btn,
             "用于羽毛球动作预测的分类模型文件"
-            "（默认 models/badminton_action.pt，供后续羽毛球剪辑使用）。",
+            "（默认 models/badminton_action.pt）。",
         )
 
         paths_layout.addLayout(grid)
@@ -226,7 +227,7 @@ class SettingsPageMixin:
         badminton_layout.setContentsMargins(8, 8, 8, 8)
         badminton_layout.setSpacing(8)
         badminton_head = QHBoxLayout()
-        badminton_hint = QLabel("为后续羽毛球视频剪辑准备的参数模板")
+        badminton_hint = QLabel("新建羽毛球任务默认使用的参数模板")
         badminton_hint.setStyleSheet("color:#8c959f; font-size:11px;")
         badminton_head.addWidget(badminton_hint)
         badminton_head.addStretch(1)
@@ -290,10 +291,15 @@ class SettingsPageMixin:
         )
         menu.exec(label.mapToGlobal(pos))
 
-    def _apply_global_models(self, cfg: PipelineConfig) -> PipelineConfig:
-        """把设置页保存的模型路径填进本次任务的配置。"""
+    def _apply_global_models(
+        self, cfg: PipelineConfig, sport: str | None = None
+    ) -> PipelineConfig:
+        """把设置页保存的模型路径按运动项目填进本次任务的配置。"""
         cfg.detect_model = self._detect_model()
-        cfg.action_model = self._tt_action_model()
+        if normalize_sport(sport) == SPORT_BADMINTON:
+            cfg.action_model = self._badminton_action_model()
+        else:
+            cfg.action_model = self._tt_action_model()
         return cfg
 
     # ==================================================================
@@ -556,7 +562,7 @@ class SettingsPageMixin:
         saved = self.settings.sync()
         self._badminton_params_committed = payload
         self._set_badminton_params_editing(False)
-        self.badminton_params_state.setText("已保存，后续羽毛球剪辑使用")
+        self.badminton_params_state.setText("已保存，新建羽毛球任务时使用")
         QTimer.singleShot(2500, self._reset_badminton_params_state_text)
         if not saved:
             self._warn_settings_not_saved()
@@ -566,6 +572,12 @@ class SettingsPageMixin:
         if self._badminton_params_committed:
             return dict(self._badminton_params_committed)
         return self.badminton_params.values()
+
+    def _params_template_for_sport(self, sport: str | None = None) -> dict:
+        """按运动项目取对应参数模板的「已保存」值。"""
+        if normalize_sport(sport) == SPORT_BADMINTON:
+            return self._badminton_params_template()
+        return self._params_template()
 
     def _reset_badminton_params_state_text(self) -> None:
         try:

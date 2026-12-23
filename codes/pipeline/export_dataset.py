@@ -1,5 +1,6 @@
 # codes/pipeline/export_dataset.py
-# 为训练数据导出裁剪图：直接读取动作分类结果，统一导出到 {output}/datasets/{视频名}_dataset。
+# 为训练数据导出裁剪图：直接读取动作分类结果，按运动项目导出到
+# {output}/tt_datasets/{视频名}_dataset（乒乓球）或 {output}/dmt_datasets/{视频名}_dataset（羽毛球）。
 # 裁剪范围与动作分类推理保持一致：bbox 左右各扩 20%、上下各扩 10%。
 
 from __future__ import annotations
@@ -12,6 +13,13 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+from .task import (
+    DEFAULT_SPORT,
+    SPORT_BADMINTON,
+    SPORT_TABLE_TENNIS,
+    normalize_sport,
+)
 
 # 与 classify_action 的 PAD_X_RATIO / PAD_Y_RATIO 保持一致；单独放这里避免界面线程导入 ultralytics。
 PAD_X_RATIO = 0.2
@@ -159,19 +167,53 @@ class _Cancelled(Exception):
     pass
 
 
-def dataset_dir(output_root: str | Path, name: str) -> Path:
-    """数据集导出目录：{output}/datasets/{视频名}_dataset。"""
-    return Path(output_root) / "datasets" / f"{_safe_dir_name(name)}_dataset"
+# 导出根目录按运动项目分开：乒乓球 -> tt_datasets，羽毛球 -> dmt_datasets。
+DATASET_DIR_NAMES = {
+    SPORT_TABLE_TENNIS: "tt_datasets",
+    SPORT_BADMINTON: "dmt_datasets",
+}
+# 旧版本统一导出到 datasets；扫描训练数据集时继续兼容已存在的旧目录。
+LEGACY_DATASET_DIR_NAME = "datasets"
 
 
-def players_export_dir(output_root: str | Path, name: str) -> Path | None:
-    """返回 {output}/datasets 下已存在的数据集目录；没有则返回 None。
+def dataset_export_roots(output_root: str | Path) -> list[Path]:
+    """两个导出根目录：tt_datasets（乒乓球）、dmt_datasets（羽毛球）。"""
+    root = Path(output_root)
+    return [
+        root / DATASET_DIR_NAMES[SPORT_TABLE_TENNIS],
+        root / DATASET_DIR_NAMES[SPORT_BADMINTON],
+    ]
+
+
+def dataset_root(output_root: str | Path, sport: str = DEFAULT_SPORT) -> Path:
+    """按运动项目取导出根目录。"""
+    return Path(output_root) / DATASET_DIR_NAMES[normalize_sport(sport)]
+
+
+def dataset_dir(
+    output_root: str | Path,
+    name: str,
+    sport: str = DEFAULT_SPORT,
+) -> Path:
+    """数据集导出目录：{output}/tt_datasets 或 dmt_datasets 下的 {视频名}_dataset。"""
+    return dataset_root(output_root, sport) / f"{_safe_dir_name(name)}_dataset"
+
+
+def players_export_dir(
+    output_root: str | Path,
+    name: str,
+    sport: str = DEFAULT_SPORT,
+) -> Path | None:
+    """返回当前运动项目下已存在的数据集目录；旧版 datasets 目录也会兼容。
 
     labels.json 只用于辅助显示分类和置信度，不作为数据集存在的必要条件。
     """
-    out_dir = dataset_dir(output_root, name)
+    out_dir = dataset_dir(output_root, name, sport)
     if out_dir.is_dir():
         return out_dir
+    legacy = Path(output_root) / LEGACY_DATASET_DIR_NAME / f"{_safe_dir_name(name)}_dataset"
+    if legacy.is_dir():
+        return legacy
     return None
 
 
@@ -265,7 +307,7 @@ def export_players(
     skipped_bad_box = 0
     skipped_write = 0
 
-    # 取消/失败时只清掉本次新建的视频目录，保留 datasets 下其他视频的结果
+    # 取消/失败时只清掉本次新建的视频目录，保留其它视频的结果
     # （out_dir 创建前已确认不存在，所以这里删除是安全的）。
     try:
         for index, frame in enumerate(frames):

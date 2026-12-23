@@ -219,6 +219,7 @@ def _detail_meta_text(task: dict) -> str:
     video = task.get("video") or {}
     cfg = task.get("config") or {}
     info = [
+        task_store.sport_label(task_store.task_sport(task)),
         _fmt_resolution(video),
         _fmt_fps(video),
         _fmt_duration(video.get("duration")) or "-",

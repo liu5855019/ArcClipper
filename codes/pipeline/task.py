@@ -9,7 +9,30 @@ from pathlib import Path
 
 from .config import TASK_NAME, PipelineConfig
 
-TASK_VERSION = 3
+TASK_VERSION = 4
+
+# 任务运动项目标识：写入 task.json 顶层 sport 字段（英文），并决定使用哪套模板和动作模型。
+SPORT_TABLE_TENNIS = "table_tennis"
+SPORT_BADMINTON = "badminton"
+SPORTS = (SPORT_TABLE_TENNIS, SPORT_BADMINTON)
+DEFAULT_SPORT = SPORT_TABLE_TENNIS
+
+_SPORT_LABELS = {
+    SPORT_TABLE_TENNIS: "乒乓球",
+    SPORT_BADMINTON: "羽毛球",
+}
+
+_SPORT_ALIASES = {
+    SPORT_TABLE_TENNIS: SPORT_TABLE_TENNIS,
+    "table-tennis": SPORT_TABLE_TENNIS,
+    "tabletennis": SPORT_TABLE_TENNIS,
+    "pingpong": SPORT_TABLE_TENNIS,
+    "ping_pong": SPORT_TABLE_TENNIS,
+    "tt": SPORT_TABLE_TENNIS,
+    "乒乓球": SPORT_TABLE_TENNIS,
+    SPORT_BADMINTON: SPORT_BADMINTON,
+    "羽毛球": SPORT_BADMINTON,
+}
 
 STATUS_PENDING = "待处理"
 STATUS_RUNNING = "运行中"
@@ -25,13 +48,34 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def normalize_sport(value, default: str = DEFAULT_SPORT) -> str:
+    """把运动项目标识统一成英文 table_tennis / badminton；兼容中文或其它别名。"""
+    if isinstance(value, str):
+        key = value.strip().lower()
+        if key in _SPORT_ALIASES:
+            return _SPORT_ALIASES[key]
+    return default
+
+
+def sport_label(value) -> str:
+    """界面显示用的运动项目名称（中文）。"""
+    return _SPORT_LABELS.get(normalize_sport(value), _SPORT_LABELS[DEFAULT_SPORT])
+
+
+def task_sport(task: dict) -> str:
+    """读取任务里的运动项目标识；旧任务没有该字段时按乒乓球处理。"""
+    if not isinstance(task, dict):
+        return DEFAULT_SPORT
+    return normalize_sport(task.get("sport"))
+
+
 def _config_payload(cfg_dict: dict) -> dict:
     """task.json 里的 config 不重复存可派生 / 全局设置：选区和模型路径都不存。"""
     if not isinstance(cfg_dict, dict):
         return {}
     config = dict(cfg_dict)
     # roi 只保留顶层 "roi" 一份；模型路径由设置页全局管理，不再逐任务保存。
-    for key in ("roi", "detect_model", "action_model", "save_segments"):
+    for key in ("roi", "detect_model", "action_model", "save_segments", "sport"):
         config.pop(key, None)
     return config
 
@@ -59,6 +103,7 @@ def _task_payload(task: dict, *, refresh_updated: bool = False) -> dict:
     if refresh_updated:
         payload["updated_at"] = _now()
     payload["version"] = TASK_VERSION
+    payload["sport"] = normalize_sport(payload.get("sport"))
     # stage/progress 只服务界面实时显示，不写进任务文件。
     payload.pop("stage", None)
     payload.pop("progress", None)
@@ -83,16 +128,19 @@ def make_task(
     roi: list,
     cfg: PipelineConfig,
     *,
+    sport: str = DEFAULT_SPORT,
     roi_frame: dict | None = None,
 ) -> dict:
     """构造一份新任务。roi 为归一化坐标 [[x, y], ...]，4~6 个点。
 
     roi_frame 记录用户挑选取区时用的那一帧：{"seconds": 12.3}，
     下次编辑这个任务时直接回到同一帧。
+    sport 是运动项目标识（table_tennis / badminton）。
     """
     video = Path(video_path)
     return {
         "version": TASK_VERSION,
+        "sport": normalize_sport(sport),
         "created_at": _now(),
         "updated_at": _now(),
         "video": {
@@ -151,7 +199,11 @@ def load_task(work_dir: str | Path, *, as_history: bool = False) -> dict | None:
     if not isinstance(data, dict):
         return None
     legacy_roi = isinstance(data.get("config"), dict) and "roi" in data["config"]
-    needs_rewrite = legacy_roi or data.get("version") != TASK_VERSION
+    needs_rewrite = (
+        legacy_roi
+        or data.get("version") != TASK_VERSION
+        or data.get("sport") not in SPORTS
+    )
     task = normalize_task(data, as_history=as_history)
     if needs_rewrite:
         try:
@@ -182,6 +234,9 @@ def normalize_task(data: dict, *, as_history: bool = False) -> dict:
     legacy_roi = config.pop("roi", None)
     if not data.get("roi") and legacy_roi:
         data["roi"] = legacy_roi
+    # 运动项目只保留顶层 sport 一份（英文）；旧任务没有标识时按 table_tennis 处理。
+    legacy_sport = config.pop("sport", None)
+    data["sport"] = normalize_sport(data.get("sport") or legacy_sport)
     # 模型路径改由设置页全局管理，旧任务里的副本不再保留；分段文件始终保留。
     config.pop("detect_model", None)
     config.pop("action_model", None)
