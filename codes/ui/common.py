@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from codes.pipeline import task as task_store
@@ -49,6 +52,94 @@ DEFAULT_ROI_MARGIN = 0.1
 
 # 双击这些阶段时，先把 JSON 结果画成抽样预览图，而不是直接打开产物文件。
 PREVIEW_STAGES = {"predict", "players", "action"}
+
+def _table_tennis_icon() -> QIcon:
+    """画一个乒乓球拍 + 球的图标，避免依赖外部图片资源。"""
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    painter.save()
+    painter.translate(27, 29)
+    painter.rotate(35)
+    painter.setPen(QPen(QColor("#8a4b1f"), 2))
+    painter.setBrush(QColor("#d79b5b"))
+    painter.drawRoundedRect(QRectF(-5.5, 12, 11, 28), 4, 4)
+    painter.setPen(QPen(QColor("#9e1c28"), 2))
+    painter.setBrush(QColor("#e5484d"))
+    painter.drawEllipse(QRectF(-20, -25, 40, 44))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(255, 255, 255, 55))
+    painter.drawEllipse(QRectF(-15, -20, 13, 22))
+    painter.restore()
+
+    painter.setPen(QPen(QColor("#c77700"), 2))
+    painter.setBrush(QColor("#ffb020"))
+    painter.drawEllipse(QPointF(49, 15), 7.5, 7.5)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _badminton_icon() -> QIcon:
+    """画一个羽毛球拍 + 羽毛球的图标，避免依赖外部图片资源。"""
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    painter.save()
+    painter.translate(27, 28)
+    painter.rotate(35)
+    painter.setPen(QPen(QColor("#7a4a21"), 2))
+    painter.setBrush(QColor("#d79b5b"))
+    painter.drawRoundedRect(QRectF(-4.5, 17, 9, 32), 3.5, 3.5)
+    painter.setPen(QPen(QColor(255, 255, 255, 110), 1.3))
+    for y in range(22, 45, 6):
+        painter.drawLine(QPointF(-3.5, y), QPointF(3.5, y))
+
+    painter.setPen(QPen(QColor("#0969da"), 2.5))
+    painter.setBrush(QColor("#ddf4ff"))
+    head = QRectF(-15, -21, 30, 38)
+    painter.drawEllipse(head)
+    painter.setPen(QPen(QColor("#54aeff"), 1.0))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    clip = QPainterPath()
+    clip.addEllipse(head)
+    painter.setClipPath(clip)
+    for x in range(-12, 13, 4):
+        painter.drawLine(QPointF(x, -23), QPointF(x, 19))
+    for y in range(-18, 18, 4):
+        painter.drawLine(QPointF(-17, y), QPointF(17, y))
+    painter.restore()
+
+    painter.save()
+    painter.translate(50, 14)
+    painter.rotate(35)
+    painter.setPen(QPen(QColor("#8c959f"), 1.5))
+    painter.setBrush(QColor("#ffffff"))
+    cone = QPainterPath()
+    cone.moveTo(-6, -14)
+    cone.lineTo(6, -14)
+    cone.lineTo(3.5, 2)
+    cone.lineTo(-3.5, 2)
+    cone.closeSubpath()
+    painter.drawPath(cone)
+    painter.setPen(QPen(QColor("#9a6700"), 1.5))
+    painter.setBrush(QColor("#ffd33d"))
+    painter.drawEllipse(QPointF(0, 3.5), 4.2, 4.2)
+    painter.restore()
+    painter.end()
+    return QIcon(pixmap)
+
+
+@lru_cache(maxsize=2)
+def sport_icon(sport: str) -> QIcon:
+    """按运动项目返回对应的自制图标（乒乓球拍 / 羽毛球拍）。"""
+    if task_store.normalize_sport(sport) == task_store.SPORT_BADMINTON:
+        return _badminton_icon()
+    return _table_tennis_icon()
+
 
 def _default_roi() -> list[list[float]]:
     """新建任务默认的选区：居中、占画面 0.8 的四点矩形。"""

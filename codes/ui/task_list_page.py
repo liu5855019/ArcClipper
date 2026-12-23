@@ -6,14 +6,18 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtCore import QRect, QSize, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QHBoxLayout,
     QHeaderView,
     QMessageBox,
     QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -27,7 +31,34 @@ from codes.ui.common import (
     _page_header,
     _status_text,
     _task_key,
+    sport_icon,
 )
+
+_SPORT_ICON_SIZE = QSize(22, 22)
+
+
+class _CenteredIconDelegate(QStyledItemDelegate):
+    """运动项目列：图标水平垂直居中，背景与选中态仍交给系统样式绘制。"""
+
+    def paint(self, painter, option, index) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        icon = QIcon(opt.icon)
+        opt.icon = QIcon()
+        opt.text = ""
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(
+            QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget
+        )
+        if icon.isNull():
+            return
+        size = opt.decorationSize
+        if size.width() <= 0 or size.height() <= 0:
+            size = _SPORT_ICON_SIZE
+        pixmap = icon.pixmap(size)
+        target = QRect(0, 0, size.width(), size.height())
+        target.moveCenter(option.rect.center())
+        painter.drawPixmap(target, pixmap)
 
 
 class TaskListPageMixin:
@@ -62,8 +93,13 @@ class TaskListPageMixin:
         toolbar.addWidget(self.tasks_open_btn)
         layout.addLayout(toolbar)
 
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["视频", "时长", "状态", "更新时间", "输出"])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["运动项目", "视频", "时长", "状态", "更新时间", "输出"]
+        )
+        self.table.horizontalHeaderItem(0).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.table.setIconSize(_SPORT_ICON_SIZE)
+        self.table.setItemDelegateForColumn(0, _CenteredIconDelegate(self.table))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -71,8 +107,8 @@ class TaskListPageMixin:
         self.table.setAcceptDrops(False)
         self.table.viewport().setAcceptDrops(False)
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in (1, 2, 3, 4):
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for column in (0, 2, 3, 4, 5):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.table.itemDoubleClicked.connect(self._on_table_double_click)
         layout.addWidget(self.table, 1)
@@ -84,10 +120,10 @@ class TaskListPageMixin:
         for row in range(self.table.rowCount()):
             if self._task_path_at_row(row) != self._current_task_path:
                 continue
-            item = self.table.item(row, 2)
+            item = self.table.item(row, 3)
             if item is None:
                 item = QTableWidgetItem()
-                self.table.setItem(row, 2, item)
+                self.table.setItem(row, 3, item)
             item.setText(_status_text(task))
             color = STATUS_COLORS.get(str(task.get("status") or ""))
             if color:
@@ -121,29 +157,38 @@ class TaskListPageMixin:
             for row, (task_path, task) in enumerate(items):
                 self.table.insertRow(row)
                 video = task.get("video") or {}
+                sport = task_store.task_sport(task)
+                sport_item = QTableWidgetItem()
+                sport_item.setIcon(sport_icon(sport))
+                sport_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                sport_item.setData(Qt.ItemDataRole.UserRole, task_path)
+                sport_item.setToolTip(
+                    f"运动项目：{task_store.sport_label(sport)}"
+                )
+                self.table.setItem(row, 0, sport_item)
+
                 name = str(video.get("name") or Path(str(video.get("path", ""))).name or "未命名")
                 name_item = QTableWidgetItem(name)
-                name_item.setData(Qt.ItemDataRole.UserRole, task_path)
                 name_item.setToolTip(str(video.get("path", "")))
-                self.table.setItem(row, 0, name_item)
+                self.table.setItem(row, 1, name_item)
 
                 duration_item = QTableWidgetItem(_fmt_duration(video.get("duration")))
-                self.table.setItem(row, 1, duration_item)
+                self.table.setItem(row, 2, duration_item)
 
                 status = str(task.get("status") or task_store.STATUS_PENDING)
                 status_item = QTableWidgetItem(_status_text(task))
                 color = STATUS_COLORS.get(status)
                 if color:
                     status_item.setForeground(QColor(color))
-                self.table.setItem(row, 2, status_item)
+                self.table.setItem(row, 3, status_item)
 
                 updated = str(task.get("updated_at", "")).replace("T", " ")[:19]
-                self.table.setItem(row, 3, QTableWidgetItem(updated))
+                self.table.setItem(row, 4, QTableWidgetItem(updated))
 
                 result = task.get("result") or {}
                 output = result.get("output")
                 output_name = Path(str(output)).name if output else ""
-                self.table.setItem(row, 4, QTableWidgetItem(output_name))
+                self.table.setItem(row, 5, QTableWidgetItem(output_name))
         finally:
             self.table.blockSignals(False)
 
