@@ -31,7 +31,7 @@ def _config_payload(cfg_dict: dict) -> dict:
         return {}
     config = dict(cfg_dict)
     # roi 只保留顶层 "roi" 一份；模型路径由设置页全局管理，不再逐任务保存。
-    for key in ("roi", "detect_model", "action_model"):
+    for key in ("roi", "detect_model", "action_model", "save_segments"):
         config.pop(key, None)
     return config
 
@@ -182,9 +182,10 @@ def normalize_task(data: dict, *, as_history: bool = False) -> dict:
     legacy_roi = config.pop("roi", None)
     if not data.get("roi") and legacy_roi:
         data["roi"] = legacy_roi
-    # 模型路径改由设置页全局管理，旧任务里的副本不再保留。
+    # 模型路径改由设置页全局管理，旧任务里的副本不再保留；分段文件始终保留。
     config.pop("detect_model", None)
     config.pop("action_model", None)
+    config.pop("save_segments", None)
     data["config"] = config
     data.setdefault("roi", [])
     data["roi_frame"] = normalize_roi_frame(data.get("roi_frame"))

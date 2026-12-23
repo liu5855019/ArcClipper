@@ -42,7 +42,6 @@ class PipelineConfig:
 
     resize_width: int = 640        # 标注视频用的缩放宽度
     annotate: bool = False         # 生成带状态色条的标注视频（慢）
-    save_segments: bool = True     # 合成成片后是否保留每个回合的分段文件
 
     # 球员活动区域：归一化坐标 [[x, y], ...]，4~6 个点组成的多边形，整段视频共用。
     # 新方案只保留中心点落在这个区域内的 person 检测框。
@@ -112,14 +111,14 @@ class PipelineConfig:
                 problems.append(f"{label}不能为负数")
 
         if not self.action_model:
-            problems.append("没有指定动作模型（player_action.pt）")
+            problems.append("没有指定乒乓球动作预测模型（tt_action.pt）")
         elif not Path(self.action_model).is_file():
-            problems.append(f"动作模型不存在: {self.action_model}")
+            problems.append(f"乒乓球动作预测模型不存在: {self.action_model}")
 
         if not self.detect_model:
-            problems.append("没有指定检测模型（yolo26n.pt）")
+            problems.append("没有指定人物检测模型（yolo26n.pt）")
         elif _looks_like_path(self.detect_model) and not Path(self.detect_model).is_file():
-            problems.append(f"检测模型不存在: {self.detect_model}")
+            problems.append(f"人物检测模型不存在: {self.detect_model}")
 
         return problems
 

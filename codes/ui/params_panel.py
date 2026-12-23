@@ -103,13 +103,6 @@ class ParamsPanel(QScrollArea):
         self.widgets["annotate"].setToolTip("勾选后生成带人物框、选区、动作标签的标注视频，速度较慢。")
         form.addRow(self.widgets["annotate"])
 
-        self.widgets["save_segments"] = QCheckBox("保留每个回合的分段文件")
-        self.widgets["save_segments"].setToolTip(
-            "勾选：合成后保留 segments 里的分段，可在任务详情里逐段播放/删除；"
-            "不勾选：合成成片后删除分段。"
-        )
-        form.addRow(self.widgets["save_segments"])
-
         return box
 
     # ------------------------------------------------------------------
@@ -124,10 +117,15 @@ class ParamsPanel(QScrollArea):
         form.addRow(label, widget)
 
     def set_editable(self, editable: bool) -> None:
-        """只读 / 编辑切换：只灰掉输入控件，滚动和标题仍然可用。"""
+        """只读 / 编辑切换：只读时数值仍可选中复制，滚动和标题仍然可用。"""
         self._editable = bool(editable)
         for widget in self.widgets.values():
-            widget.setEnabled(self._editable)
+            if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                # 用 readOnly 而不是 disable，避免只读状态下无法选中复制数值。
+                widget.setReadOnly(not self._editable)
+                widget.setEnabled(True)
+            else:
+                widget.setEnabled(self._editable)
         self.reset_btn.setEnabled(self._editable)
 
     def _spin(self, minimum: int, maximum: int, value: int, step: int = 1, suffix: str = "") -> QSpinBox:
@@ -173,10 +171,11 @@ class ParamsPanel(QScrollArea):
         # 旧任务可能把模型路径写在参数里；模型现在由设置页统一管理，直接忽略。
         data.pop("detect_model", None)
         data.pop("action_model", None)
+        # 分段文件现在始终保留，旧配置里的开关不再使用。
+        data.pop("save_segments", None)
         # 没写进任务配置的字段回退到默认值，避免切换视频时残留上一个视频的参数。
         defaults = PipelineConfig().to_dict()
         defaults["annotate"] = False
-        defaults["save_segments"] = True
         merged = {
             **(defaults.get("clip") or {}),
             **clip,
@@ -199,5 +198,4 @@ class ParamsPanel(QScrollArea):
     def reset(self) -> None:
         defaults = PipelineConfig().to_dict()
         defaults["annotate"] = False
-        defaults["save_segments"] = True
         self.apply(defaults)

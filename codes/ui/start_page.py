@@ -228,7 +228,10 @@ class StartPageMixin:
         params_box = QGroupBox("本视频参数")
         params_layout = QVBoxLayout(params_box)
         note_row = QHBoxLayout()
-        note = QLabel("默认来自『设置』页模板；每个视频可以单独修改。检测 / 动作模型固定使用内置默认。")
+        note = QLabel(
+            "默认来自『设置』页的『乒乓球参数模板』；每个视频可以单独修改。"
+            "人物检测 / 动作预测模型使用『设置』页配置的路径。"
+        )
         note.setStyleSheet("color:#6e7781;")
         note_row.addWidget(note, 1)
         self.template_btn = QPushButton("从模板重置")
@@ -617,6 +620,7 @@ class StartPageMixin:
         self.roi_editor.setEnabled(not running)
         self.task_params.setEnabled(not running)
         self.params.setEnabled(not running)
+        self.badminton_params.setEnabled(not running)
 
         self.refresh_btn.setEnabled(not running)
         self.delete_task_btn.setEnabled(not running)

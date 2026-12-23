@@ -42,12 +42,23 @@ def default_detect_model() -> Path:
     return default_model_dir() / "yolo26n.pt"
 
 
+def default_tt_action_model() -> Path:
+    """乒乓球动作预测模型。"""
+    return default_model_dir() / "tt_action.pt"
+
+
 def default_action_model() -> Path:
-    return default_model_dir() / "player_action.pt"
+    """兼容旧调用名：返回乒乓球动作预测模型。"""
+    return default_tt_action_model()
+
+
+def default_badminton_action_model() -> Path:
+    """羽毛球动作预测模型（供后续羽毛球剪辑使用）。"""
+    return default_model_dir() / "badminton_action.pt"
 
 
 def default_train_base_model() -> Path:
-    """训练动作分类模型的预训练起点（推理仍使用 player_action.pt）。"""
+    """训练动作分类模型的预训练起点（推理仍使用 models/tt_action.pt）。"""
     return default_model_dir() / "yolo26n-cls.pt"
 
 

@@ -11,8 +11,9 @@ from pathlib import Path
 
 from .paths import (
     bundled_ffmpeg_dir,
-    default_action_model,
+    default_badminton_action_model,
     default_detect_model,
+    default_tt_action_model,
     is_frozen,
 )
 
@@ -75,10 +76,16 @@ def check_environment(
     out_dir: str | Path | None = None,
     detect_model: str | Path | None = None,
     action_model: str | Path | None = None,
+    badminton_action_model: str | Path | None = None,
 ) -> dict:
     ffmpeg, ffprobe = _resolve_ffmpeg()
     detect = Path(detect_model) if detect_model else default_detect_model()
-    action = Path(action_model) if action_model else default_action_model()
+    action = Path(action_model) if action_model else default_tt_action_model()
+    badminton = (
+        Path(badminton_action_model)
+        if badminton_action_model
+        else default_badminton_action_model()
+    )
 
     problems: list[str] = []
     warnings: list[str] = []
@@ -91,15 +98,21 @@ def check_environment(
     if not ffprobe:
         problems.append("找不到 ffprobe（读取视频信息需要它）")
     if not action.is_file():
-        problems.append(f"动作模型不存在: {action}")
+        problems.append(f"乒乓球动作预测模型不存在: {action}")
     if not detect.is_file():
-        warnings.append(f"检测模型不存在: {detect}（首次运行会尝试自动下载）")
+        warnings.append(f"人物检测模型不存在: {detect}（首次运行会尝试自动下载）")
+    if not badminton.is_file():
+        warnings.append(f"羽毛球动作预测模型不存在: {badminton}")
 
     result: dict = {
         "ffmpeg": {"ok": bool(ffmpeg), "path": ffmpeg},
         "ffprobe": {"ok": bool(ffprobe), "path": ffprobe},
         "detect_model": {"ok": detect.is_file(), "path": str(detect)},
         "action_model": {"ok": action.is_file(), "path": str(action)},
+        "badminton_action_model": {
+            "ok": badminton.is_file(),
+            "path": str(badminton),
+        },
         "torch": {"version": _package_version("torch")},
         "pyside6": {"version": _package_version("PySide6")},
         "out_dir": None,

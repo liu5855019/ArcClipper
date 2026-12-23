@@ -127,7 +127,7 @@ def _ready_merge(ctx: Context) -> bool:
         return False
     files = list_segment_files(ctx.work)
     if not files:
-        return not ctx.cfg.save_segments
+        return False
     return all(_ready_video(path) for path in files)
 
 
@@ -432,9 +432,7 @@ def _run_merge(ctx: Context, hooks: Hooks, cancel) -> None:
     hooks.log(f"正在合成 {len(segments)} 个分段…")
     merge_segment_files(segments, ctx.merged_mp4)
     hooks.log(f"合成完成: {ctx.merged_mp4}")
-    if not ctx.cfg.save_segments:
-        _remove(ctx.segments_dir)
-        hooks.log("已按设置删除分段文件（只保留成片）")
+    hooks.log(f"保留 {len(segments)} 个分段文件：{ctx.segments_dir}")
 
 
 def _count_rallies(ctx: Context, hooks: Hooks) -> int | None:
