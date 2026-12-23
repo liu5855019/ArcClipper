@@ -41,13 +41,13 @@ ACTION_ZH = {
 }
 
 # 推荐样本比例（见 docs/action-labeling-rules.md），编辑完成后用来检查分布。
-# 原 pick_ball（13%）已并入 standup（18%），合并后 standup 为 31%。
+# 原 pick_ball 已并入 standup。
 RECOMMENDED_RATIOS = {
-    "fire_ball": 0.11,
+    "fire_ball": 0.14,
     "play_ball": 0.25,
-    "pre_play_ball": 0.18,
-    "standup": 0.31,
-    "other": 0.15,
+    "pre_play_ball": 0.19,
+    "standup": 0.25,
+    "other": 0.17,
 }
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}

@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -89,6 +89,14 @@ class PlayersEditorDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setSpacing(8)
 
+        top_row = QHBoxLayout()
+        top_row.addStretch(1)
+        self.open_dir_btn = QPushButton("打开目录")
+        self.open_dir_btn.setToolTip("打开数据集所在目录")
+        self.open_dir_btn.clicked.connect(self._open_dir)
+        top_row.addWidget(self.open_dir_btn)
+        layout.addLayout(top_row)
+
         content_row = QHBoxLayout()
         content_row.setSpacing(12)
         left_col = QVBoxLayout()
@@ -161,6 +169,10 @@ class PlayersEditorDialog(QDialog):
         shortcut = QShortcut(QKeySequence(sequence), self)
         shortcut.activated.connect(callback)
         self._shortcuts.append(shortcut)
+
+    def _open_dir(self) -> None:
+        if self._export_dir.is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._export_dir)))
 
     def is_empty(self) -> bool:
         return not self._pending

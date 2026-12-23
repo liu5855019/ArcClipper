@@ -83,9 +83,9 @@ SPLIT_SEED = 0
 TRAIN_SEED = 0
 FALLBACK_VAL_RATIO = 0.2
 # 训练集少数类属性增强：按推荐类别占比推算配额，再按比例生成副本或减少图片；
-# 正数最多 +200%（每张原图最多 2 个变体），负数最多 -100%（至少保留 1 张）。
+# 正数最多 +100%（每张原图最多 1 个变体），负数最多 -100%（至少保留 1 张）。
 BASE_RATIO_CLASS = "play_ball"
-MAX_AUGMENT_PER_IMAGE = 2
+MAX_AUGMENT_PER_IMAGE = 1
 MAX_REDUCE_RATIO = 1.0
 AUGMENT_SEED = 0
 
@@ -239,14 +239,14 @@ def _clamp_augment_ratio(value: Any) -> float:
 
 
 def parse_augment_ratios(raw: Any) -> dict[str, float] | None:
-    """解析整理 job 里的调整比例（-1~2，即 -100%~+200%）；None 表示使用推荐值。"""
+    """解析整理 job 里的调整比例（-1~1，即 -100%~+100%）；None 表示使用推荐值。"""
     if raw is None or not isinstance(raw, dict):
         return None
     return {action: _clamp_augment_ratio(raw.get(action, 0.0)) for action in ACTIONS}
 
 
 def recommended_augment_ratios(train_counts: dict | None) -> dict[str, float]:
-    """按推荐类别占比与当前训练集数量，计算各类别还缺多少增量（最多 +200%）。"""
+    """按推荐类别占比与当前训练集数量，计算各类别还缺多少增量（最多 +100%）。"""
     counts = {
         action: max(0, int((train_counts or {}).get(action) or 0))
         for action in ACTIONS
@@ -322,8 +322,8 @@ def _augment_assignments(
 ) -> list[tuple[str, str, int]]:
     """按比例给训练集每张原图分配增强副本数，每张最多 MAX_AUGMENT_PER_IMAGE 个。
 
-    返回 [(源图路径, 文件名前缀, 副本数)]；比例 1.5 表示平均每张 +1.5 个，
-    一半原图 +1、一半原图 +2，总量按四舍五入并受每张最多 +2 限制。
+    返回 [(源图路径, 文件名前缀, 副本数)]；比例 1.0 表示每张原图 +1 个，
+    0.5 表示约一半原图各 +1 个，总量按四舍五入并受每张最多 +1 限制。
     """
     ratio = _clamp_augment_ratio(ratio)
     entries: list[tuple[str, str]] = []
@@ -480,7 +480,7 @@ def plan_split(
     - 多个可用数据集：勾选的视频整体进入验证集，其余整体进入训练集；
       某些类别只在验证视频或训练视频里出现时，再按类别补足并写入 warnings；
     - 只有一个可用数据集：无法按视频留出验证集，退化为按类别自动划分（固定规则）；
-    - augment_ratios 为训练集各类别的数量调整比例（-1~2）：正数生成属性增强
+    - augment_ratios 为训练集各类别的数量调整比例（-1~1）：正数生成属性增强
       副本（每张最多 +2），负数减少该类别训练图片（至少保留 1 张）；
       None 表示按推荐配额自动计算；调整后的数量计入 counts["train"]。
     """

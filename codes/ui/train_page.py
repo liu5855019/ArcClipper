@@ -68,6 +68,30 @@ from codes.pipeline.train_action import (
 from codes.ui.common import STATUS_COLORS, _fmt_duration, _page_header
 from codes.ui.worker_client import PipelineProcess
 
+# 与数据集统计弹窗一致：占训练集比例高于/低于推荐 5 个百分点以上分别标红/标蓝，
+# 差值在 5 个百分点以内标绿。
+_RATIO_GAP = 0.05
+_RATIO_STYLES = {
+    "high": ("#cf222e", "#ffebe9"),
+    "low": ("#0969da", "#ddf4ff"),
+    "ok": ("#1a7f37", "#dafbe1"),
+}
+
+
+def _ratio_label_style(ratio: float, recommended: float) -> str:
+    diff = ratio - recommended
+    if diff > _RATIO_GAP:
+        state = "high"
+    elif diff < -_RATIO_GAP:
+        state = "low"
+    else:
+        state = "ok"
+    color, background = _RATIO_STYLES[state]
+    return (
+        f"color:{color}; background:{background}; "
+        "font-weight:bold; padding:1px 3px;"
+    )
+
 
 def _format_counts(counts: dict | None) -> str:
     counts = counts or {}
@@ -233,39 +257,29 @@ class TrainPageMixin:
         return box
 
     def _build_train_augment_box(self) -> QGroupBox:
-        box = QGroupBox("少数类图片属性增强")
+        box = QGroupBox()
         layout = QVBoxLayout(box)
         layout.setSpacing(8)
 
-        ratio_text = " · ".join(
-            f"{ACTION_ZH.get(action, action)} "
-            f"{fmt_percent(RECOMMENDED_RATIOS.get(action, 0.0))}"
-            for action in ACTIONS
+        title = QLabel("训练集类别平衡（属性增强 / 减少图片）")
+        title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        title.setToolTip(
+            "1. 只写入整理后的训练集，不改动 datasets 源图；验证集保留全量。\n"
+            "2. 增强只做亮度/对比度/饱和度/色相/轻微模糊噪点等属性变化。\n"
+            "3. 生成时按固定随机种子均匀分给不同原图。"
         )
-        ratio_hint = QLabel(f"数据集推荐比例：{ratio_text}")
-        ratio_hint.setStyleSheet("color:#8c959f; font-size:11px;")
-        ratio_hint.setWordWrap(True)
-        ratio_hint.setToolTip(
-            "这是各类别在数据集中的推荐占比，用于计算各类别的推荐增强比例；"
-            "实际调整比例可在每类输入框中修改。"
-        )
-        layout.addWidget(ratio_hint)
-
-        subtitle = QLabel(
-            "仅训练集 · 正数生成属性增强副本（每张原图最多 "
-            f"+{MAX_AUGMENT_PER_IMAGE} 个），负数减少训练图片"
-            f"（最多 -{MAX_REDUCE_RATIO * 100:.0f}%，至少保留 1 张）"
-        )
-        subtitle.setStyleSheet("color:#8c959f; font-size:11px;")
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
+        title.setStyleSheet("font-weight:600;")
+        layout.addWidget(title)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(5)
-        headers = ("类别", "当前", "调整比例", "调整后", "占训练集")
+        headers = ("类别", "当前", "调整比例", "调整后", "占训练集", "推荐比例")
         for column, text in enumerate(headers):
             header = QLabel(text)
+            header.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
             header.setStyleSheet("color:#8c959f; font-size:11px;")
             header.setAlignment(
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -278,7 +292,7 @@ class TrainPageMixin:
         line.setFrameShape(QFrame.Shape.HLine)
         line.setFrameShadow(QFrame.Shadow.Plain)
         line.setStyleSheet("color:#d8dee4;")
-        grid.addWidget(line, 1, 0, 1, len(headers))
+        grid.addWidget(line, 1, 0, 1, len(headers) + 1)
 
         self.train_augment_current_labels: dict[str, QLabel] = {}
         self.train_augment_after_labels: dict[str, QLabel] = {}
@@ -286,8 +300,14 @@ class TrainPageMixin:
         self.train_augment_spinboxes: dict[str, QDoubleSpinBox] = {}
         for row, action in enumerate(ACTIONS, start=2):
             name = QLabel(ACTION_ZH.get(action, action))
+            name.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
             name.setStyleSheet("font-weight:600; color:#24292f;")
             current = QLabel("-")
+            current.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
             current.setStyleSheet("color:#57606a;")
             current.setAlignment(
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
@@ -298,26 +318,42 @@ class TrainPageMixin:
                 -float(MAX_REDUCE_RATIO * 100),
                 float(MAX_AUGMENT_PER_IMAGE * 100),
             )
-            spin.setSingleStep(10.0)
+            spin.setSingleStep(3.0)
             spin.setSuffix("%")
             spin.setKeyboardTracking(False)
             spin.setValue(0.0)
             spin.setAlignment(Qt.AlignmentFlag.AlignRight)
             spin.setMinimumWidth(92)
             spin.setToolTip(
-                "正数：生成属性增强副本，例如 200% 表示每张原图 +2 个变体，"
+                "正数：生成属性增强副本，最多 +100%（每张原图 +1 个变体），"
                 "50% 表示约一半原图各 +1 个；负数：减少该类别训练图片，"
                 "例如 -20% 表示删除约 20%，最多 -100%，且至少保留 1 张。"
             )
             spin.valueChanged.connect(self._on_augment_ratio_changed)
             after = QLabel("-")
+            after.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
             after.setStyleSheet("color:#57606a;")
             after.setAlignment(
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
             percent = QLabel("-")
+            percent.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
             percent.setStyleSheet("color:#57606a;")
             percent.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            recommended = QLabel(
+                fmt_percent(RECOMMENDED_RATIOS.get(action, 0.0))
+            )
+            recommended.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            recommended.setStyleSheet("color:#57606a;")
+            recommended.setAlignment(
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
             self.train_augment_current_labels[action] = current
@@ -329,30 +365,21 @@ class TrainPageMixin:
             grid.addWidget(spin, row, 2)
             grid.addWidget(after, row, 3)
             grid.addWidget(percent, row, 4)
-        grid.setColumnStretch(0, 0)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(2, 0)
-        grid.setColumnStretch(3, 1)
-        grid.setColumnStretch(4, 0)
-        layout.addLayout(grid)
-
-        note_row = QHBoxLayout()
-        note = QLabel(
-            "只写入整理后的训练集，不改动 datasets 源图；验证集保留全量。"
-            "增强只做亮度/对比度/饱和度/色相/轻微模糊噪点等属性变化，"
-            "生成时按固定随机种子均匀分给不同原图。"
-        )
-        note.setStyleSheet("color:#8c959f; font-size:11px;")
-        note.setWordWrap(True)
-        note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        note_row.addWidget(note, 1)
-        self.train_augment_reset_btn = QPushButton("按推荐比例")
+            grid.addWidget(recommended, row, 5)
+        # 前面的列保持紧凑靠左，多余宽度放到最后一列右侧的空白列。
+        grid.setColumnStretch(len(headers), 1)
+        self.train_augment_reset_btn = QPushButton("重置调整比例")
         self.train_augment_reset_btn.setToolTip(
-            "把所有类别的调整比例恢复为当前推荐增强比例。"
+            "把所有类别的调整比例恢复为当前推荐比例。"
         )
         self.train_augment_reset_btn.clicked.connect(self._reset_augment_ratios)
-        note_row.addWidget(self.train_augment_reset_btn)
-        layout.addLayout(note_row)
+        grid.addWidget(
+            self.train_augment_reset_btn,
+            len(ACTIONS) + 1,
+            len(headers),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
+        layout.addLayout(grid)
         return box
 
     def _build_train_prepared_summary(self) -> QWidget:
@@ -692,6 +719,9 @@ class TrainPageMixin:
                         "color:#57606a;"
                     )
                     self.train_augment_percent_labels[action].setText("-")
+                    self.train_augment_percent_labels[action].setStyleSheet(
+                        "color:#57606a;"
+                    )
                     self.train_augment_spinboxes[action].setEnabled(False)
                 if hasattr(self, "train_augment_reset_btn"):
                     self.train_augment_reset_btn.setEnabled(False)
@@ -727,9 +757,18 @@ class TrainPageMixin:
                 self.train_augment_after_labels[action].setStyleSheet(
                     f"color:{color};"
                 )
-                self.train_augment_percent_labels[action].setText(
-                    f"{percent}%" if total_after > 0 and count > 0 else "-"
-                )
+                percent_label = self.train_augment_percent_labels[action]
+                if total_after > 0 and count > 0:
+                    percent_label.setText(f"{percent}%")
+                    percent_label.setStyleSheet(
+                        _ratio_label_style(
+                            after_count / total_after,
+                            float(RECOMMENDED_RATIOS.get(action, 0.0)),
+                        )
+                    )
+                else:
+                    percent_label.setText("-")
+                    percent_label.setStyleSheet("color:#57606a;")
                 spin = self.train_augment_spinboxes[action]
                 spin.setValue(round(ratio * 100.0, 1))
                 spin.setEnabled(editable and count > 0)
