@@ -45,6 +45,232 @@ def _record_from_filename(name: str) -> dict:
     return record
 
 
+class DatasetActionBrowserDialog(QDialog):
+    """浏览某个分类文件夹下的裁剪图，可改分类或删除，布局与编辑数据集一致。"""
+
+    def __init__(self, export_dir: str | Path, action: str, parent=None) -> None:
+        super().__init__(parent)
+        self._export_dir = Path(export_dir)
+        self._action = action
+        self._folder = self._export_dir / action
+        self._labels = load_labels(self._export_dir)
+        by_file = {
+            str(record.get("file") or "").replace("\\", "/"): record
+            for record in self._labels
+        }
+        try:
+            files = sorted(
+                path for path in self._folder.iterdir()
+                if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+            )
+        except OSError:
+            files = []
+        self._pending: list[dict] = []
+        for path in files:
+            relative = f"{action}/{path.name}"
+            record = by_file.get(relative)
+            if record is None:
+                record = _record_from_filename(path.name)
+                record["file"] = relative
+                record["action"] = action
+                self._labels.append(record)
+            self._pending.append(record)
+        self._index = 0
+        self._dirty = False
+        self._action_buttons: dict[str, QPushButton] = {}
+
+        zh = ACTION_ZH.get(action, action)
+        self.setWindowTitle(
+            f"浏览数据集 - {self._export_dir.parent.name} / {action}"
+        )
+        self.resize(900, 900)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+
+        top_row = QHBoxLayout()
+        self.summary_label = QLabel(f"{zh}（{action}）· 共 {len(self._pending)} 张")
+        self.summary_label.setStyleSheet("color:#57606a;")
+        top_row.addWidget(self.summary_label, 1)
+        self.open_dir_btn = QPushButton("打开目录")
+        self.open_dir_btn.setToolTip("打开当前分类图片所在目录")
+        self.open_dir_btn.clicked.connect(self._open_dir)
+        top_row.addWidget(self.open_dir_btn)
+        layout.addLayout(top_row)
+
+        content_row = QHBoxLayout()
+        content_row.setSpacing(12)
+        left_col = QVBoxLayout()
+        left_col.setSpacing(6)
+
+        self.view = _ImageView()
+        left_col.addWidget(self.view, 1)
+
+        self.file_label = QLabel("")
+        self.file_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.file_label.setStyleSheet("color:#6e7781; font-size:11px;")
+        left_col.addWidget(self.file_label)
+
+        nav_row = QHBoxLayout()
+        self.prev_btn = QPushButton("← 上一张")
+        self.prev_btn.setToolTip("快捷键：←")
+        self.prev_btn.clicked.connect(lambda: self._go(-1))
+        nav_row.addWidget(self.prev_btn)
+        self.counter_label = QLabel("")
+        self.counter_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.counter_label.setStyleSheet("font-weight:bold;")
+        nav_row.addWidget(self.counter_label, 1)
+        self.next_btn = QPushButton("下一张 →")
+        self.next_btn.setToolTip("快捷键：→")
+        self.next_btn.clicked.connect(lambda: self._go(1))
+        nav_row.addWidget(self.next_btn)
+        left_col.addLayout(nav_row)
+
+        action_col = QVBoxLayout()
+        action_col.setSpacing(10)
+        action_col.addStretch(1)
+        self.class_label = QLabel("")
+        self.class_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.class_label.setStyleSheet("font-weight:bold; font-size:15px;")
+        action_col.addWidget(self.class_label)
+        self.conf_label = QLabel("")
+        self.conf_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.conf_label.setStyleSheet("font-size:13px;")
+        action_col.addWidget(self.conf_label)
+        action_col.addSpacing(8)
+        for index, option in enumerate(ACTIONS, start=1):
+            button = QPushButton(f"{index} {ACTION_ZH.get(option, option)}")
+            button.setToolTip(f"{option}（快捷键 {index}）")
+            button.setMinimumSize(150, 50)
+            button.clicked.connect(
+                lambda _=False, a=option: self._apply_action(a)
+            )
+            self._action_buttons[option] = button
+            action_col.addWidget(button)
+        self.delete_btn = QPushButton("删除 (Del)")
+        self.delete_btn.setMinimumSize(150, 50)
+        self.delete_btn.setStyleSheet("color:#cf222e;")
+        self.delete_btn.clicked.connect(self._delete_current)
+        action_col.addWidget(self.delete_btn)
+        action_col.addStretch(1)
+
+        content_row.addLayout(left_col, 1)
+        content_row.addLayout(action_col, 0)
+        layout.addLayout(content_row, 1)
+
+        self._shortcuts: list[QShortcut] = []
+        self._bind("Left", lambda: self._go(-1))
+        self._bind("Right", lambda: self._go(1))
+        for index, option in enumerate(ACTIONS, start=1):
+            self._bind(str(index), lambda a=option: self._apply_action(a))
+        self._bind("Delete", self._delete_current)
+
+        self._render()
+
+    def _bind(self, sequence: str, callback) -> None:
+        shortcut = QShortcut(QKeySequence(sequence), self)
+        shortcut.activated.connect(callback)
+        self._shortcuts.append(shortcut)
+
+    def _open_dir(self) -> None:
+        if self._folder.is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._folder)))
+
+    def done(self, result: int) -> None:
+        self._save_if_dirty()
+        super().done(result)
+
+    def _save_if_dirty(self) -> None:
+        if not self._dirty:
+            return
+        try:
+            save_labels(self._export_dir, self._labels)
+            self._dirty = False
+        except OSError as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+
+    def _go(self, delta: int) -> None:
+        if not self._pending:
+            return
+        index = max(0, min(self._index + delta, len(self._pending) - 1))
+        if index != self._index:
+            self._index = index
+            self._render()
+
+    def _render(self) -> None:
+        zh = ACTION_ZH.get(self._action, self._action)
+        self.class_label.setText(f"当前分类：{zh}（{self._action}）")
+        if not self._pending:
+            self.counter_label.setText("0 / 0")
+            self.conf_label.setText("可信度：—")
+            self.file_label.setText("该分类下没有图片")
+            self.view.clear()
+            self.prev_btn.setEnabled(False)
+            self.next_btn.setEnabled(False)
+            self.delete_btn.setEnabled(False)
+            for button in self._action_buttons.values():
+                button.setEnabled(False)
+                button.setStyleSheet("")
+            return
+
+        record = self._pending[self._index]
+        path = self._export_dir / str(record.get("file") or "")
+        self.view.set_image(path)
+        self.counter_label.setText(f"{self._index + 1} / {len(self._pending)}")
+        self.file_label.setText(str(record.get("file") or ""))
+        conf = record.get("action_conf")
+        if isinstance(conf, (int, float)):
+            self.conf_label.setText(f"可信度：{conf:.4f}")
+        else:
+            self.conf_label.setText("可信度：—")
+        self.prev_btn.setEnabled(self._index > 0)
+        self.next_btn.setEnabled(self._index < len(self._pending) - 1)
+        self.delete_btn.setEnabled(True)
+        for key, button in self._action_buttons.items():
+            button.setEnabled(True)
+            if key == self._action:
+                button.setStyleSheet(
+                    "QPushButton{background:#ddf4ff; color:#0969da; font-weight:bold;}"
+                )
+            else:
+                button.setStyleSheet("")
+
+    def _after_removed(self) -> None:
+        if not self._pending:
+            self.accept()
+            return
+        if self._index >= len(self._pending):
+            self._index = len(self._pending) - 1
+        self._render()
+
+    def _apply_action(self, action: str) -> None:
+        if not self._pending or action == self._action:
+            return
+        record = self._pending[self._index]
+        try:
+            move_label(self._export_dir, record, action, clear_conf=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        self._pending.pop(self._index)
+        self._dirty = True
+        self._after_removed()
+
+    def _delete_current(self) -> None:
+        if not self._pending:
+            return
+        record = self._pending[self._index]
+        try:
+            delete_label(self._export_dir, record)
+        except OSError as exc:
+            QMessageBox.warning(self, "删除失败", str(exc))
+            return
+        self._pending.pop(self._index)
+        self._labels = [item for item in self._labels if item is not record]
+        self._dirty = True
+        self._after_removed()
+
+
 class PlayersEditorDialog(QDialog):
     """编辑数据集根目录下待确认的裁剪图，关闭时统一写回 labels.json。"""
 

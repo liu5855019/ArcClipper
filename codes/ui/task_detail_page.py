@@ -63,7 +63,7 @@ from codes.ui.common import (
     _task_log_path,
     _task_stem,
 )
-from codes.ui.players_editor import PlayersEditorDialog
+from codes.ui.players_editor import DatasetActionBrowserDialog, PlayersEditorDialog
 from codes.ui.widgets import (
     _DoubleClickFilter,
     _ExportThread,
@@ -97,7 +97,7 @@ def _style_ratio_item(item: QTableWidgetItem, ratio: float, recommended: float) 
 
 
 class DatasetSummaryDialog(QDialog):
-    """数据集全部分类后的分布统计；可按分类打开去重预览，由用户决定移走哪些。"""
+    """数据集全部分类后的分布统计；可按分类浏览/编辑或打开去重预览。"""
 
     def __init__(self, export_dir: Path, parent=None) -> None:
         super().__init__(parent)
@@ -184,13 +184,27 @@ class DatasetSummaryDialog(QDialog):
                     _style_ratio_item(item, ratio, recommended)
                 table.setItem(row, column, item)
 
-            button = QPushButton("去重…")
-            button.setToolTip(
+            actions = QWidget()
+            actions_layout = QHBoxLayout(actions)
+            actions_layout.setContentsMargins(0, 0, 0, 0)
+            actions_layout.setSpacing(6)
+            browse_btn = QPushButton("浏览")
+            browse_btn.setToolTip(f"逐张浏览 {ACTION_ZH.get(action, action)} 分类下的图片")
+            browse_btn.setEnabled(count > 0)
+            browse_btn.clicked.connect(
+                lambda _=False, a=action: self._browse_action(a)
+            )
+            actions_layout.addWidget(browse_btn)
+            dedupe_btn = QPushButton("去重…")
+            dedupe_btn.setToolTip(
                 f"计算 {action} 中的相似重复图并打开预览，由你决定移走哪些；不会自动移动文件"
             )
-            button.setEnabled(count > 1)
-            button.clicked.connect(lambda _=False, a=action: self._review_dedupe(a))
-            table.setCellWidget(row, 4, button)
+            dedupe_btn.setEnabled(count > 1)
+            dedupe_btn.clicked.connect(
+                lambda _=False, a=action: self._review_dedupe(a)
+            )
+            actions_layout.addWidget(dedupe_btn)
+            table.setCellWidget(row, 4, actions)
 
         total_row = len(counts)
         for column, text in enumerate(["合计", str(total), "100%", "", ""]):
@@ -203,6 +217,12 @@ class DatasetSummaryDialog(QDialog):
                     Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                 )
             table.setItem(total_row, column, item)
+
+    def _browse_action(self, action: str) -> None:
+        dialog = DatasetActionBrowserDialog(self._export_dir, action, self)
+        dialog.exec()
+        dialog.deleteLater()
+        self._refresh()
 
     def _review_dedupe(self, action: str) -> None:
         dialog = DedupeReviewDialog(
