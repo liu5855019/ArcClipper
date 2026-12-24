@@ -327,14 +327,19 @@ def _detail_meta_text(task: dict) -> str:
     path = str(video.get("path", ""))
     return f"路径：{path}\n" + " · ".join(info)
 
+def _make_selectable(label: QLabel) -> QLabel:
+    """让只读文字标签可以用鼠标选中复制。"""
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    return label
+
 def _page_header(title: str, subtitle: str) -> QWidget:
     box = QWidget()
     layout = QVBoxLayout(box)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(2)
-    title_label = QLabel(title)
+    title_label = _make_selectable(QLabel(title))
     title_label.setStyleSheet("font-size:20px; font-weight:bold;")
-    sub_label = QLabel(subtitle)
+    sub_label = _make_selectable(QLabel(subtitle))
     sub_label.setStyleSheet("color:#6e7781;")
     sub_label.setWordWrap(True)
     layout.addWidget(title_label)

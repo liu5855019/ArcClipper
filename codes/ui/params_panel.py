@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from codes.pipeline.config import ClipParams, PipelineConfig
+from codes.ui.common import _make_selectable
 
 
 class ParamsPanel(QScrollArea):
@@ -109,7 +110,7 @@ class ParamsPanel(QScrollArea):
     def _add_row(self, form: QFormLayout, name: str, text: str, widget: QWidget,
                  tip: str | None = None) -> None:
         """加一行配置：标题也要能悬停看注释（默认复用控件上的 tooltip）。"""
-        label = QLabel(text)
+        label = _make_selectable(QLabel(text))
         tip = widget.toolTip() if tip is None else tip
         if tip:
             label.setToolTip(tip)

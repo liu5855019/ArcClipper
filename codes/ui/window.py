@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from codes.ui.app_settings import AppSettings
+from codes.ui.common import _make_selectable
 from codes.ui.settings_page import SettingsPageMixin
 from codes.ui.start_page import StartPageMixin
 from codes.ui.tasks_page import TasksPageMixin
@@ -172,7 +173,7 @@ class MainWindow(StartPageMixin, TasksPageMixin, TrainPageMixin, SettingsPageMix
         row = QHBoxLayout(footer)
         row.setContentsMargins(0, 8, 0, 0)
         row.setSpacing(12)
-        self.task_label = QLabel("就绪")
+        self.task_label = _make_selectable(QLabel("就绪"))
         self.task_label.setStyleSheet("color:#57606a;")
         row.addWidget(self.task_label, 1)
         self.progress = QProgressBar()

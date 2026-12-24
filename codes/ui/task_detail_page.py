@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
     QListWidgetItem,
     QMenu,
     QMessageBox,
@@ -31,7 +30,6 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
-    QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -56,6 +54,7 @@ from codes.ui.common import (
     STATUS_COLORS,
     _annotated_path,
     _detail_meta_text,
+    _make_selectable,
     _path_size_text,
     _read_task_log,
     _stage_artifacts,
@@ -65,6 +64,8 @@ from codes.ui.common import (
 )
 from codes.ui.players_editor import DatasetActionBrowserDialog, PlayersEditorDialog
 from codes.ui.widgets import (
+    _CopyableListWidget,
+    _CopyableTableWidget,
     _DoubleClickFilter,
     _ExportThread,
     _FindDuplicatesThread,
@@ -107,17 +108,18 @@ class DatasetSummaryDialog(QDialog):
         self.resize(800, 500)
         layout = QVBoxLayout(self)
 
-        self.tip = QLabel()
+        self.tip = _make_selectable(QLabel())
         layout.addWidget(self.tip)
 
-        self.table = QTableWidget(0, 5, self)
+        self.table = _CopyableTableWidget(0, 5, self)
         self.table.setHorizontalHeaderLabels(
             ["分类", "数量", "实际比例", "推荐比例", "操作"]
         )
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
         header = self.table.horizontalHeader()
@@ -135,7 +137,7 @@ class DatasetSummaryDialog(QDialog):
         layout.addWidget(self.table, 1)
 
         bottom = QHBoxLayout()
-        bottom.addWidget(QLabel("相似阈值"))
+        bottom.addWidget(_make_selectable(QLabel("相似阈值")))
         self.threshold = QSpinBox()
         self.threshold.setRange(0, 16)
         self.threshold.setValue(DEDUPE_THRESHOLD)
@@ -143,7 +145,7 @@ class DatasetSummaryDialog(QDialog):
             "查重时使用的感知哈希阈值：0 只找几乎完全相同的图，越大找出的相似图越多（推荐 5）"
         )
         bottom.addWidget(self.threshold)
-        self.status = QLabel("")
+        self.status = _make_selectable(QLabel(""))
         self.status.setStyleSheet("color:#8c959f;")
         bottom.addWidget(self.status, 1)
         open_btn = QPushButton("打开目录")
@@ -272,9 +274,9 @@ class DedupeReviewDialog(QDialog):
         layout = QVBoxLayout(self)
 
         top = QHBoxLayout()
-        self.info_label = QLabel("")
+        self.info_label = _make_selectable(QLabel(""))
         top.addWidget(self.info_label, 1)
-        top.addWidget(QLabel("相似阈值"))
+        top.addWidget(_make_selectable(QLabel("相似阈值")))
         self.threshold = QSpinBox()
         self.threshold.setRange(0, 16)
         self.threshold.setValue(threshold)
@@ -287,14 +289,15 @@ class DedupeReviewDialog(QDialog):
         top.addWidget(self.recompute_btn)
         layout.addLayout(top)
 
-        self.stats_table = QTableWidget(0, 5, self)
+        self.stats_table = _CopyableTableWidget(0, 5, self)
         self.stats_table.setHorizontalHeaderLabels(
             ["分类", "数量", "实际比例", "移走后比例", "推荐比例"]
         )
         self.stats_table.verticalHeader().setVisible(False)
         self.stats_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.stats_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.stats_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.stats_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
         self.stats_table.setShowGrid(False)
         self.stats_table.setAlternatingRowColors(True)
         self.stats_table.setFixedHeight(90)
@@ -309,7 +312,7 @@ class DedupeReviewDialog(QDialog):
         layout.addWidget(self.stats_table)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.group_list = QListWidget()
+        self.group_list = _CopyableListWidget()
         self.group_list.setMinimumWidth(280)
         self.group_list.setIconSize(QSize(60, 76))
         self.group_list.setSpacing(4)
@@ -332,7 +335,7 @@ class DedupeReviewDialog(QDialog):
         layout.addWidget(splitter, 1)
 
         bottom = QHBoxLayout()
-        self.status_label = QLabel("")
+        self.status_label = _make_selectable(QLabel(""))
         bottom.addWidget(self.status_label, 1)
         self.select_all_btn = QPushButton("全选建议")
         self.select_all_btn.setToolTip("每组默认只移走除第一张（建议保留）以外的重复图")
@@ -550,7 +553,7 @@ class DedupeReviewDialog(QDialog):
             )
         layout.addWidget(thumb)
 
-        label = QLabel(self._frame_label(name))
+        label = _make_selectable(QLabel(self._frame_label(name)))
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setToolTip(name)
         layout.addWidget(label)
@@ -703,7 +706,7 @@ class TaskDetailPageMixin:
         self.detail_back_btn = QPushButton("← 返回任务列表")
         self.detail_back_btn.clicked.connect(self._back_to_task_list)
         header.addWidget(self.detail_back_btn)
-        self.detail_title = QLabel("任务详情")
+        self.detail_title = _make_selectable(QLabel("任务详情"))
         self.detail_title.setStyleSheet("font-size:18px; font-weight:bold;")
         header.addWidget(self.detail_title, 1)
         self.detail_start_btn = QPushButton("开始任务")
@@ -721,7 +724,7 @@ class TaskDetailPageMixin:
         header.addWidget(self.detail_cancel_btn)
         layout.addLayout(header)
 
-        self.detail_meta = QLabel("")
+        self.detail_meta = _make_selectable(QLabel(""))
         self.detail_meta.setStyleSheet("color:#6e7781;")
         self.detail_meta.setWordWrap(True)
         layout.addWidget(self.detail_meta)
@@ -733,7 +736,7 @@ class TaskDetailPageMixin:
         stages_layout.setContentsMargins(0, 0, 0, 0)
         stages_layout.setSpacing(6)
         stages_header = QHBoxLayout()
-        stages_title = QLabel("处理阶段")
+        stages_title = _make_selectable(QLabel("处理阶段"))
         stages_title.setStyleSheet("font-weight:bold;")
         stages_header.addWidget(stages_title)
         stages_header.addStretch(1)
@@ -744,7 +747,7 @@ class TaskDetailPageMixin:
         self.detail_config_btn.clicked.connect(lambda: self._show_task_config(self._detail_task_path))
         stages_header.addWidget(self.detail_config_btn)
         stages_layout.addLayout(stages_header)
-        self.stage_table = QTableWidget(0, 4)
+        self.stage_table = _CopyableTableWidget(0, 4)
         self.stage_table.setHorizontalHeaderLabels(["阶段", "状态", "耗时", "产物"])
         self.stage_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.stage_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -756,10 +759,10 @@ class TaskDetailPageMixin:
         stage_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.stage_table.itemDoubleClicked.connect(self._on_stage_double_click)
         stages_layout.addWidget(self.stage_table, 1)
-        hint = QLabel(
+        hint = _make_selectable(QLabel(
             "双击阶段：人物检测 / 选区找人 / 动作分类会生成可视化图；"
             "回合分段进入分段编辑页；合成成片直接播放成片。"
-        )
+        ))
         hint.setStyleSheet("color:#8c959f; font-size:11px;")
         stages_layout.addWidget(hint)
         splitter.addWidget(stages_box)
@@ -809,7 +812,7 @@ class TaskDetailPageMixin:
         layout = QVBoxLayout(box)
 
         row = QHBoxLayout()
-        self.log_path_label = QLabel("")
+        self.log_path_label = _make_selectable(QLabel(""))
         self.log_path_label.setStyleSheet("color:#8c959f; font-size:11px;")
         row.addWidget(self.log_path_label, 1)
         clear_btn = QPushButton("清空日志")
@@ -986,7 +989,7 @@ class TaskDetailPageMixin:
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(2)
         if not artifacts:
-            placeholder = QLabel("-")
+            placeholder = _make_selectable(QLabel("-"))
             placeholder.setStyleSheet("color:#8c959f;")
             layout.addWidget(placeholder)
             outer.addWidget(content)
@@ -995,10 +998,10 @@ class TaskDetailPageMixin:
             row = QHBoxLayout()
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(6)
-            name = QLabel(path.name + ("/" if path.is_dir() else ""))
+            name = _make_selectable(QLabel(path.name + ("/" if path.is_dir() else "")))
             name.setToolTip(str(path))
             name.setStyleSheet("font-size:11px;")
-            size = QLabel(_path_size_text(path))
+            size = _make_selectable(QLabel(_path_size_text(path)))
             size.setStyleSheet("color:#8c959f; font-size:11px;")
             size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             size.setMinimumWidth(66)
@@ -1178,7 +1181,7 @@ class TaskDetailPageMixin:
         next_btn = QPushButton("下一张")
         slider = QSlider(Qt.Orientation.Horizontal)
         slider.setRange(0, len(images) - 1)
-        counter = QLabel()
+        counter = _make_selectable(QLabel())
         bar.addWidget(prev_btn)
         bar.addWidget(slider, 1)
         bar.addWidget(next_btn)
@@ -1221,7 +1224,7 @@ class TaskDetailPageMixin:
         dialog.setWindowTitle(f"{label} 产物")
         dialog.resize(720, 420)
         layout = QVBoxLayout(dialog)
-        listing = QListWidget()
+        listing = _CopyableListWidget()
         for path in paths:
             item = QListWidgetItem(str(path))
             item.setData(Qt.ItemDataRole.UserRole, str(path))

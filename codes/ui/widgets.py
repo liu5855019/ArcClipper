@@ -6,8 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal
-from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QLabel
+from PySide6.QtGui import QKeySequence, QPixmap
+from PySide6.QtWidgets import QApplication, QLabel, QListWidget, QTableWidget
 
 
 class _DoubleClickFilter(QObject):
@@ -53,6 +53,79 @@ class _ImageView(QLabel):
                 Qt.TransformationMode.SmoothTransformation,
             )
         )
+
+class _CopyableTableWidget(QTableWidget):
+    """表格支持 Ctrl+C 复制选中内容；整行选择时按制表符分隔复制整行。"""
+
+    def keyPressEvent(self, event) -> None:
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self._copy_selection()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _copy_selection(self) -> None:
+        indexes = [
+            index
+            for index in self.selectedIndexes()
+            if not self.isColumnHidden(index.column())
+        ]
+        if not indexes:
+            item = self.currentItem()
+            if item is not None:
+                QApplication.clipboard().setText(item.text())
+            return
+        cells: dict[int, dict[int, str]] = {}
+        for index in indexes:
+            text = self._cell_text(index.row(), index.column())
+            if text:
+                cells.setdefault(index.row(), {})[index.column()] = text
+        if not cells:
+            item = self.currentItem()
+            if item is not None:
+                QApplication.clipboard().setText(item.text())
+            return
+        lines = []
+        for row in sorted(cells):
+            row_cells = cells[row]
+            last = max(row_cells)
+            values = [row_cells.get(column, "") for column in range(last + 1)]
+            while values and not values[-1]:
+                values.pop()
+            lines.append("\t".join(values))
+        QApplication.clipboard().setText("\n".join(lines))
+
+    def _cell_text(self, row: int, column: int) -> str:
+        item = self.item(row, column)
+        if item is not None and item.text():
+            return item.text()
+        widget = self.cellWidget(row, column)
+        if widget is None:
+            return ""
+        texts = [
+            label.text().strip()
+            for label in widget.findChildren(QLabel)
+            if label.text().strip()
+        ]
+        return " ".join(texts)
+
+
+class _CopyableListWidget(QListWidget):
+    """列表支持 Ctrl+C 复制选中项文本。"""
+
+    def keyPressEvent(self, event) -> None:
+        if event.matches(QKeySequence.StandardKey.Copy):
+            items = self.selectedItems()
+            if not items:
+                item = self.currentItem()
+                items = [item] if item is not None else []
+            QApplication.clipboard().setText(
+                "\n".join(item.text() for item in items if item is not None)
+            )
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
 
 class _PreviewThread(QThread):
     """在后台生成阶段抽样预览图，避免读取几十张高分辨率帧时卡住界面。"""

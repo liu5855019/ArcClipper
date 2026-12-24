@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from codes.pipeline.config import MAX_ROI_POINTS, MIN_ROI_POINTS
 from codes.pipeline.selfcheck import extract_frame
+from codes.ui.common import _make_selectable
 
 # 默认选区稍微内缩，避免手柄贴边不好拖。
 _DEFAULT_POINTS = [(0.02, 0.02), (0.98, 0.02), (0.98, 0.98), (0.02, 0.98)]
@@ -221,13 +222,13 @@ class RoiEditor(QWidget):
         layout.setSpacing(8)
 
         top = QHBoxLayout()
-        top.addWidget(QLabel("预览帧"))
+        top.addWidget(_make_selectable(QLabel("预览帧")))
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 1000)
         self.slider.setValue(500)
         self.slider.valueChanged.connect(self._on_slider)
         top.addWidget(self.slider, 1)
-        self.time_label = QLabel("--:--.-")
+        self.time_label = _make_selectable(QLabel("--:--.-"))
         self.time_label.setMinimumWidth(64)
         self.time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         top.addWidget(self.time_label)
@@ -238,12 +239,14 @@ class RoiEditor(QWidget):
         layout.addWidget(self.canvas, 1)
 
         bottom = QHBoxLayout()
-        hint = QLabel("拖动 4~6 个点圈出球员活动区域；只有区域内的 person 才会参与动作预测。")
+        hint = _make_selectable(QLabel(
+            "拖动 4~6 个点圈出球员活动区域；只有区域内的 person 才会参与动作预测。"
+        ))
         hint.setStyleSheet("color:#6e7781;")
         hint.setWordWrap(True)
         bottom.addWidget(hint, 1)
 
-        bottom.addWidget(QLabel("选区点数"))
+        bottom.addWidget(_make_selectable(QLabel("选区点数")))
         self.count_combo = QComboBox()
         for count in range(MIN_ROI_POINTS, MAX_ROI_POINTS + 1):
             self.count_combo.addItem(f"{count} 点", count)
@@ -257,7 +260,7 @@ class RoiEditor(QWidget):
         bottom.addWidget(self.reset_btn)
         layout.addLayout(bottom)
 
-        self.status_label = QLabel("")
+        self.status_label = _make_selectable(QLabel(""))
         self.status_label.setStyleSheet("color:#8c959f; font-size:11px;")
         layout.addWidget(self.status_label)
 

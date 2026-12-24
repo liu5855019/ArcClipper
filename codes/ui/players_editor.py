@@ -27,6 +27,7 @@ from codes.pipeline.export_dataset import (
     move_label,
     save_labels,
 )
+from codes.ui.common import _make_selectable
 from codes.ui.widgets import _ImageView
 
 
@@ -89,7 +90,9 @@ class DatasetActionBrowserDialog(QDialog):
         layout.setSpacing(8)
 
         top_row = QHBoxLayout()
-        self.summary_label = QLabel(f"{zh}（{action}）· 共 {len(self._pending)} 张")
+        self.summary_label = _make_selectable(
+            QLabel(f"{zh}（{action}）· 共 {len(self._pending)} 张")
+        )
         self.summary_label.setStyleSheet("color:#57606a;")
         top_row.addWidget(self.summary_label, 1)
         self.open_dir_btn = QPushButton("打开目录")
@@ -106,7 +109,7 @@ class DatasetActionBrowserDialog(QDialog):
         self.view = _ImageView()
         left_col.addWidget(self.view, 1)
 
-        self.file_label = QLabel("")
+        self.file_label = _make_selectable(QLabel(""))
         self.file_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.file_label.setStyleSheet("color:#6e7781; font-size:11px;")
         left_col.addWidget(self.file_label)
@@ -116,7 +119,7 @@ class DatasetActionBrowserDialog(QDialog):
         self.prev_btn.setToolTip("快捷键：←")
         self.prev_btn.clicked.connect(lambda: self._go(-1))
         nav_row.addWidget(self.prev_btn)
-        self.counter_label = QLabel("")
+        self.counter_label = _make_selectable(QLabel(""))
         self.counter_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.counter_label.setStyleSheet("font-weight:bold;")
         nav_row.addWidget(self.counter_label, 1)
@@ -129,11 +132,11 @@ class DatasetActionBrowserDialog(QDialog):
         action_col = QVBoxLayout()
         action_col.setSpacing(10)
         action_col.addStretch(1)
-        self.class_label = QLabel("")
+        self.class_label = _make_selectable(QLabel(""))
         self.class_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.class_label.setStyleSheet("font-weight:bold; font-size:15px;")
         action_col.addWidget(self.class_label)
-        self.conf_label = QLabel("")
+        self.conf_label = _make_selectable(QLabel(""))
         self.conf_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.conf_label.setStyleSheet("font-size:13px;")
         action_col.addWidget(self.conf_label)
@@ -331,7 +334,7 @@ class PlayersEditorDialog(QDialog):
         self.view = _ImageView()
         left_col.addWidget(self.view, 1)
 
-        self.file_label = QLabel("")
+        self.file_label = _make_selectable(QLabel(""))
         self.file_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.file_label.setStyleSheet("color:#6e7781; font-size:11px;")
         left_col.addWidget(self.file_label)
@@ -341,7 +344,7 @@ class PlayersEditorDialog(QDialog):
         self.prev_btn.setToolTip("快捷键：←")
         self.prev_btn.clicked.connect(lambda: self._go(-1))
         nav_row.addWidget(self.prev_btn)
-        self.counter_label = QLabel("")
+        self.counter_label = _make_selectable(QLabel(""))
         self.counter_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.counter_label.setStyleSheet("font-weight:bold;")
         nav_row.addWidget(self.counter_label, 1)
@@ -355,11 +358,11 @@ class PlayersEditorDialog(QDialog):
         action_col = QVBoxLayout()
         action_col.setSpacing(10)
         action_col.addStretch(1)
-        self.class_label = QLabel("")
+        self.class_label = _make_selectable(QLabel(""))
         self.class_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.class_label.setStyleSheet("font-weight:bold; font-size:15px;")
         action_col.addWidget(self.class_label)
-        self.conf_label = QLabel("")
+        self.conf_label = _make_selectable(QLabel(""))
         self.conf_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.conf_label.setStyleSheet("font-size:13px;")
         action_col.addWidget(self.conf_label)

@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
-    QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -33,6 +32,7 @@ from codes.ui.common import (
     _task_key,
     sport_icon,
 )
+from codes.ui.widgets import _CopyableTableWidget
 
 _SPORT_ICON_SIZE = QSize(22, 22)
 
@@ -93,7 +93,7 @@ class TaskListPageMixin:
         toolbar.addWidget(self.tasks_open_btn)
         layout.addLayout(toolbar)
 
-        self.table = QTableWidget(0, 6)
+        self.table = _CopyableTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
             ["运动项目", "视频", "时长", "状态", "更新时间", "输出"]
         )

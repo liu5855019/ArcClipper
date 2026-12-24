@@ -41,6 +41,7 @@ from codes.ui.common import (
     _fmt_fps,
     _fmt_resolution,
     _fmt_size,
+    _make_selectable,
     _page_header,
     _table_tennis_icon,
     _task_key,
@@ -109,7 +110,7 @@ class StartPageMixin:
         buttons_row.addStretch(1)
         layout.addLayout(buttons_row)
 
-        tip = QLabel("一条视频对应一个任务；选定视频后不能更换。全程本地处理。")
+        tip = _make_selectable(QLabel("一条视频对应一个任务；选定视频后不能更换。全程本地处理。"))
         tip.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         tip.setStyleSheet("color:#6e7781;")
         layout.addWidget(tip)
@@ -128,7 +129,7 @@ class StartPageMixin:
         ))
         layout.addLayout(self._build_step_bar())
 
-        self.edit_banner = QLabel("")
+        self.edit_banner = _make_selectable(QLabel(""))
         self.edit_banner.setWordWrap(True)
         self.edit_banner.setStyleSheet(
             "background:#fff8c5; border:1px solid #d4a72c; border-radius:6px;"
@@ -149,10 +150,10 @@ class StartPageMixin:
         self.step_labels: list[QLabel] = []
         for index, text in enumerate(STEP_TITLES):
             if index:
-                arrow = QLabel("→")
+                arrow = _make_selectable(QLabel("→"))
                 arrow.setStyleSheet("color:#8c959f;")
                 row.addWidget(arrow)
-            label = QLabel(text)
+            label = _make_selectable(QLabel(text))
             row.addWidget(label)
             self.step_labels.append(label)
         row.addStretch(1)
@@ -173,16 +174,16 @@ class StartPageMixin:
         layout.setSpacing(10)
 
         row = QHBoxLayout()
-        self.video_label = QLabel("还没有选择视频")
+        self.video_label = _make_selectable(QLabel("还没有选择视频"))
         self.video_label.setStyleSheet("color:#24292f; font-weight:bold;")
         self.video_label.setWordWrap(True)
         row.addWidget(self.video_label, 1)
         layout.addLayout(row)
 
-        hint = QLabel(
+        hint = _make_selectable(QLabel(
             "视频已锁定，不能更换。要求固定镜头拍摄；可拖动滑条选帧，"
             "再拖动 4 个点圈出球员活动区域。"
-        )
+        ))
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#8c959f; font-size:11px;")
         layout.addWidget(hint)
@@ -220,8 +221,7 @@ class StartPageMixin:
         self.info_labels: dict[str, QLabel] = {}
 
         def add_value(key: str) -> QLabel:
-            value = QLabel("-")
-            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            value = _make_selectable(QLabel("-"))
             value.setWordWrap(key == "path")
             self.info_labels[key] = value
             return value
@@ -235,13 +235,15 @@ class StartPageMixin:
         ]
         for index, (key, text) in enumerate(info_fields):
             row_index, column = divmod(index, 2)
-            grid.addWidget(QLabel(f"{text}："), row_index, column * 2)
+            grid.addWidget(
+                _make_selectable(QLabel(f"{text}：")), row_index, column * 2
+            )
             grid.addWidget(add_value(key), row_index, column * 2 + 1)
         path_row = (len(info_fields) + 1) // 2
-        grid.addWidget(QLabel("路径："), path_row, 0)
+        grid.addWidget(_make_selectable(QLabel("路径：")), path_row, 0)
         grid.addWidget(add_value("path"), path_row, 1, 1, 3)
         sport_row = path_row + 1
-        grid.addWidget(QLabel("运动项目："), sport_row, 0)
+        grid.addWidget(_make_selectable(QLabel("运动项目：")), sport_row, 0)
         self.sport_combo = QComboBox()
         self.sport_combo.setToolTip(
             "运动项目由『开始剪辑』入口决定，进入任务后不可修改；"
@@ -257,11 +259,10 @@ class StartPageMixin:
 
         out_box = QGroupBox("输出位置")
         out_layout = QVBoxLayout(out_box)
-        self.out_hint = QLabel("")
-        self.out_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.out_hint = _make_selectable(QLabel(""))
         self.out_hint.setWordWrap(True)
         out_layout.addWidget(self.out_hint)
-        note_out = QLabel("所有任务统一存到『设置』页配置的输出目录下，每条视频一个子目录。")
+        note_out = _make_selectable(QLabel("所有任务统一存到『设置』页配置的输出目录下，每条视频一个子目录。"))
         note_out.setStyleSheet("color:#6e7781;")
         out_layout.addWidget(note_out)
         layout.addWidget(out_box)
@@ -269,10 +270,10 @@ class StartPageMixin:
         params_box = QGroupBox("本视频参数")
         params_layout = QVBoxLayout(params_box)
         note_row = QHBoxLayout()
-        self.params_note = QLabel(
+        self.params_note = _make_selectable(QLabel(
             "默认来自『设置』页的『乒乓球参数模板』；每个视频可以单独修改。"
             "人物检测 / 动作预测模型使用『设置』页配置的路径。"
-        )
+        ))
         self.params_note.setStyleSheet("color:#6e7781;")
         self.params_note.setWordWrap(True)
         note_row.addWidget(self.params_note, 1)
@@ -304,7 +305,7 @@ class StartPageMixin:
         nav.addWidget(self.start_btn)
         layout.addLayout(nav)
 
-        self.start_hint = QLabel("")
+        self.start_hint = _make_selectable(QLabel(""))
         self.start_hint.setWordWrap(True)
         self.start_hint.setStyleSheet("color:#cf222e;")
         layout.addWidget(self.start_hint)

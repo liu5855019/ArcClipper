@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from codes.pipeline import task as task_store
 from codes.pipeline.clip import delete_segment, segment_duration, segment_span
-from codes.ui.common import _segment_files, _task_stem
+from codes.ui.common import _make_selectable, _segment_files, _task_stem
 from codes.ui.widgets import _MergeThread
 
 
@@ -38,7 +38,7 @@ class SegmentEditorPageMixin:
         self.segment_back_btn = QPushButton("← 返回任务详情")
         self.segment_back_btn.clicked.connect(self._close_segment_editor)
         header.addWidget(self.segment_back_btn)
-        self.segment_title = QLabel("分段编辑")
+        self.segment_title = _make_selectable(QLabel("分段编辑"))
         self.segment_title.setStyleSheet("font-size:18px; font-weight:bold;")
         header.addWidget(self.segment_title, 1)
         self.segment_merge_btn = QPushButton("重新合成")
@@ -68,14 +68,14 @@ class SegmentEditorPageMixin:
         self.segment_slider.setRange(0, 0)
         self.segment_slider.sliderMoved.connect(self._on_segment_slider_moved)
         controls.addWidget(self.segment_slider, 1)
-        self.segment_time_label = QLabel("0:00.0 / 0:00.0")
+        self.segment_time_label = _make_selectable(QLabel("0:00.0 / 0:00.0"))
         self.segment_time_label.setStyleSheet("color:#6e7781;")
         controls.addWidget(self.segment_time_label)
         layout.addLayout(controls)
 
         listing = QGroupBox("所有分段")
         listing_layout = QVBoxLayout(listing)
-        self.segment_hint = QLabel("点击下面的分段即可在上方播放。")
+        self.segment_hint = _make_selectable(QLabel("点击下面的分段即可在上方播放。"))
         self.segment_hint.setStyleSheet("color:#8c959f; font-size:11px;")
         listing_layout.addWidget(self.segment_hint)
         self.segment_scroll = QScrollArea()
@@ -125,7 +125,7 @@ class SegmentEditorPageMixin:
         self._segment_paths = _segment_files(self._segment_work) if self._segment_work else []
 
         if not self._segment_paths:
-            empty = QLabel("还没有分段文件，先跑完「回合分段」阶段。")
+            empty = _make_selectable(QLabel("还没有分段文件，先跑完「回合分段」阶段。"))
             empty.setStyleSheet("color:#8c959f;")
             self.segment_strip_layout.addWidget(empty)
             self.segment_strip_layout.addStretch(1)
