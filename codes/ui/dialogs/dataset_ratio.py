@@ -1,4 +1,4 @@
-# codes/ui/dataset_ratio.py
+# codes/ui/dialogs/dataset_ratio.py
 # 数据集分类比例表格的着色规则：分类统计窗口与去重预览窗口共用。
 from __future__ import annotations
 

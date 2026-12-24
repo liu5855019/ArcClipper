@@ -1,4 +1,4 @@
-# codes/ui/task_detail_page.py
+# codes/ui/pages/task_detail_page.py
 # 任务详情页：阶段表、运行日志、产物查看/删除、阶段可视化、继续与编辑任务。
 # 数据集导出/编辑逻辑在 task_export.py，数据集统计与去重预览在 dataset_dialogs.py。
 
@@ -36,7 +36,7 @@ from codes.pipeline import task as task_store
 from codes.pipeline.config import PipelineConfig
 from codes.pipeline.export_dataset import CONFIDENCE_THRESHOLD
 from codes.pipeline.stage_specs import merged_video_path
-from codes.ui.common import (
+from codes.ui.core.common import (
     PREVIEW_STAGES,
     STAGE_STATUS_COLORS,
     STATUS_COLORS,
@@ -48,8 +48,8 @@ from codes.ui.common import (
     _stages_for_task,
     _task_stem,
 )
-from codes.ui.task_export import TaskExportMixin
-from codes.ui.widgets import (
+from codes.ui.pages.task_export import TaskExportMixin
+from codes.ui.widgets.controls import (
     _CopyableListWidget,
     _CopyableTableWidget,
     _DoubleClickFilter,

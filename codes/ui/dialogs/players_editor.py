@@ -1,4 +1,4 @@
-# codes/ui/players_editor.py
+# codes/ui/dialogs/players_editor.py
 # 数据集裁剪图编辑入口：待确认图片逐张归类（PlayersEditorDialog）与按分类浏览编辑
 # （DatasetActionBrowserDialog）。公共界面在 dataset_image_dialog.py，数据准备在
 # codes/pipeline/dataset_records.py；labels.json 只用于辅助显示分类和置信度。
@@ -17,8 +17,8 @@ from codes.pipeline.dataset_records import (
     load_root_records,
 )
 from codes.pipeline.export_dataset import ACTION_ZH
-from codes.ui.common import _make_selectable
-from codes.ui.dataset_image_dialog import DatasetImageEditorDialog
+from codes.ui.core.common import _make_selectable
+from codes.ui.dialogs.dataset_image_dialog import DatasetImageEditorDialog
 
 
 class DatasetActionBrowserDialog(DatasetImageEditorDialog):

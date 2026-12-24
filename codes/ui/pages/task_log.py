@@ -1,4 +1,4 @@
-# codes/ui/task_log.py
+# codes/ui/pages/task_log.py
 # 任务日志视图同步：按文件偏移增量追加，保留用户的文本选区和滚动位置。
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtGui import QTextCursor
 
-from codes.ui.common import _read_task_log, _task_log_path
+from codes.ui.core.common import _read_task_log, _task_log_path
 
 # 滚动条距离底部不超过这个值，就认为用户正在跟随最新日志。
 _SCROLL_BOTTOM_TOLERANCE = 2

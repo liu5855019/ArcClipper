@@ -1,4 +1,4 @@
-# codes/ui/params_panel.py
+# codes/ui/widgets/params_panel.py
 # 参数面板：所有可调参数集中在这里，读写 PipelineConfig 的 dict 形式。
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from codes.pipeline.config import ClipParams, PipelineConfig
-from codes.ui.common import _make_selectable
+from codes.ui.core.common import _make_selectable
 
 
 class ParamsPanel(QScrollArea):

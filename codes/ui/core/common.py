@@ -1,4 +1,4 @@
-# codes/ui/common.py
+# codes/ui/core/common.py
 # 主窗口共用的常量、选区默认值与展示/产物辅助函数；不依赖任何页面类。
 
 from __future__ import annotations

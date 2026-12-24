@@ -1,4 +1,4 @@
-# codes/ui/anonymous_usage.py
+# codes/ui/core/anonymous_usage.py
 # Aptabase 匿名使用统计：只在应用启动时上报一次，不追踪具体操作
 # 只想知道还有没有人用, 这是更新的动力
 from __future__ import annotations

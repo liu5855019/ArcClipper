@@ -1,4 +1,4 @@
-# codes/ui/worker_client.py
+# codes/ui/core/worker_client.py
 # 在子进程里跑 codes.pipeline.worker，并通过 events.jsonl 接收进度 / 日志。
 from __future__ import annotations
 

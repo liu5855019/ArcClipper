@@ -1,4 +1,4 @@
-# codes/ui/app_settings.py
+# codes/ui/core/app_settings.py
 # 程序配置持久化：放程序目录的 settings.json，不写系统注册表。
 # 源码运行是项目根目录，打包后是 exe 所在目录；目录不可写时只记录错误，不崩。
 #

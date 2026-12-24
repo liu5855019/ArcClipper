@@ -1,4 +1,4 @@
-# codes/ui/roi_editor.py
+# codes/ui/widgets/roi_editor.py
 # 选区编辑器：预览视频某一帧，拖动 4~6 个点围出球员活动区域（归一化坐标，整段视频共用）。
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from codes.pipeline.config import MAX_ROI_POINTS, MIN_ROI_POINTS
 from codes.pipeline.selfcheck import extract_frame
-from codes.ui.common import _make_selectable
+from codes.ui.core.common import _make_selectable
 
 # 默认选区稍微内缩，避免手柄贴边不好拖。
 _DEFAULT_POINTS = [(0.02, 0.02), (0.98, 0.02), (0.98, 0.98), (0.02, 0.98)]

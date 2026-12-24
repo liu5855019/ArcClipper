@@ -1,4 +1,4 @@
-# codes/ui/settings_page.py
+# codes/ui/pages/settings_page.py
 # 设置页：环境检查 + 路径与模型设置 + 视频 / 羽毛球参数模板。
 
 from __future__ import annotations
@@ -33,8 +33,8 @@ from codes.pipeline.paths import (
 )
 from codes.pipeline.selfcheck import check_environment
 from codes.pipeline.task import SPORT_BADMINTON, normalize_sport
-from codes.ui.common import _page_header
-from codes.ui.params_panel import ParamsPanel
+from codes.ui.core.common import _page_header
+from codes.ui.widgets.params_panel import ParamsPanel
 
 # 输出根目录在 settings.json 里的键名。
 # 旧版本的 out_root 是「视频所在目录」，语义完全不同，不再读取。

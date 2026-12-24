@@ -1,5 +1,5 @@
-# codes/ui/window.py
-# 主窗口骨架：侧边栏 + 页面栈 + 底部状态栏；具体页面在 codes/ui/start_page.py、codes/ui/tasks_page.py、codes/ui/settings_page.py。
+# codes/ui/pages/window.py
+# 主窗口骨架：侧边栏 + 页面栈 + 底部状态栏；具体页面在 codes/ui/pages/start_page.py、codes/ui/pages/tasks_page.py、codes/ui/pages/settings_page.py。
 # 其中 tasks_page.py 由任务列表、任务详情、分段编辑三个子页（task_list_page / task_detail_page / segment_editor_page）组合而成。
 # 界面只做协调，实际处理在 codes.pipeline.worker 子进程里。
 
@@ -23,14 +23,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from codes.ui.app_settings import AppSettings
-from codes.ui.common import _make_selectable
-from codes.ui.settings_page import SettingsPageMixin
-from codes.ui.start_page import StartPageMixin
-from codes.ui.tasks_page import TasksPageMixin
-from codes.ui.train_page import TrainPageMixin
-from codes.ui.widgets import _ExportThread, _PreviewThread
-from codes.ui.worker_client import PipelineProcess
+from codes.ui.core.app_settings import AppSettings
+from codes.ui.core.common import _make_selectable
+from codes.ui.core.worker_client import PipelineProcess
+from codes.ui.pages.settings_page import SettingsPageMixin
+from codes.ui.pages.start_page import StartPageMixin
+from codes.ui.pages.tasks_page import TasksPageMixin
+from codes.ui.pages.train_page import TrainPageMixin
+from codes.ui.widgets.controls import _ExportThread, _PreviewThread
 
 
 class MainWindow(StartPageMixin, TasksPageMixin, TrainPageMixin, SettingsPageMixin, QMainWindow):

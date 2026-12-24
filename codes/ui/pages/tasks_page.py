@@ -1,4 +1,4 @@
-# codes/ui/tasks_page.py
+# codes/ui/pages/tasks_page.py
 # 任务页容器：组合任务列表、任务详情、分段编辑三个子页，并提供底部状态/进度等共享辅助。
 # 运行控制与事件在 task_run.py，日志同步在 task_log.py，详情界面在 task_detail_page.py。
 
@@ -11,11 +11,11 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMessageBox, QStackedWidget, QWidget
 
 from codes.pipeline import task as task_store
-from codes.ui.segment_editor_page import SegmentEditorPageMixin
-from codes.ui.task_detail_page import TaskDetailPageMixin
-from codes.ui.task_list_page import TaskListPageMixin
-from codes.ui.task_log import TaskLogMixin
-from codes.ui.task_run import TaskRunMixin
+from codes.ui.pages.segment_editor_page import SegmentEditorPageMixin
+from codes.ui.pages.task_detail_page import TaskDetailPageMixin
+from codes.ui.pages.task_list_page import TaskListPageMixin
+from codes.ui.pages.task_log import TaskLogMixin
+from codes.ui.pages.task_run import TaskRunMixin
 
 
 class TasksPageMixin(

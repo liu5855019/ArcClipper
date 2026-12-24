@@ -1,4 +1,4 @@
-# codes/ui/dataset_image_dialog.py
+# codes/ui/dialogs/dataset_image_dialog.py
 # 数据集图片逐张编辑窗口的公共界面：图片/导航/分类按钮布局、快捷键、labels 写回。
 # 待编辑记录的加载在 dataset_records.py，两个具体窗口在 players_editor.py。
 from __future__ import annotations
@@ -23,8 +23,8 @@ from codes.pipeline.export_dataset import (
     move_label,
     save_labels,
 )
-from codes.ui.common import _make_selectable
-from codes.ui.widgets import _ImageView
+from codes.ui.core.common import _make_selectable
+from codes.ui.widgets.controls import _ImageView
 
 _SELECTED_ACTION_STYLE = (
     "QPushButton{background:#ddf4ff; color:#0969da; font-weight:bold;}"

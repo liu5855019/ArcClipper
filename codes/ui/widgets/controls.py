@@ -1,4 +1,4 @@
-# codes/ui/widgets.py
+# codes/ui/widgets/controls.py
 # 主窗口专用的轻量控件：图像预览标签与阶段预览线程。
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# codes/ui/train_page.py
+# codes/ui/pages/train_page.py
 # 训练页分两个标签页：
 # 1) 训练数据集：扫描 {输出目录}/tt_datasets/*_dataset、{输出目录}/dmt_datasets/*_dataset
 #    （兼容旧版 {输出目录}/datasets/*_dataset），指定哪些视频作为验证集，
@@ -71,8 +71,8 @@ from codes.pipeline.train_action import (
     prepared_dataset_dir,
     scan_datasets,
 )
-from codes.ui.common import STATUS_COLORS, _fmt_duration, _page_header
-from codes.ui.worker_client import PipelineProcess
+from codes.ui.core.common import STATUS_COLORS, _fmt_duration, _page_header
+from codes.ui.core.worker_client import PipelineProcess
 
 # 与数据集统计弹窗一致：占训练集比例高于/低于推荐 5 个百分点以上分别标红/标蓝，
 # 差值在 5 个百分点以内标绿。

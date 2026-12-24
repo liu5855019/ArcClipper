@@ -1,4 +1,4 @@
-# codes/ui/start_page.py
+# codes/ui/pages/start_page.py
 # 开始剪辑页：选视频 → 配置页（选区 + 参数）→ 开始任务（此时才落盘 task.json）。
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from codes.pipeline.config import (
     validate_roi,
 )
 from codes.pipeline.selfcheck import probe_video
-from codes.ui.common import (
+from codes.ui.core.common import (
     STEP_TITLES,
     VIDEO_EXTS,
     _badminton_icon,
@@ -47,8 +47,8 @@ from codes.ui.common import (
     _task_key,
     _video_summary,
 )
-from codes.ui.params_panel import ParamsPanel
-from codes.ui.roi_editor import RoiEditor
+from codes.ui.widgets.params_panel import ParamsPanel
+from codes.ui.widgets.roi_editor import RoiEditor
 
 
 class StartPageMixin:

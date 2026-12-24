@@ -1,4 +1,4 @@
-# codes/ui/dedupe_dialog.py
+# codes/ui/dialogs/dedupe_dialog.py
 # 查重结果预览对话框：展示重复组、调整选择并把选中图片移到 _duplicates。
 
 from __future__ import annotations
@@ -35,9 +35,9 @@ from codes.pipeline.export_dataset import (
     dataset_counts,
     move_to_duplicates,
 )
-from codes.ui.common import _make_selectable
-from codes.ui.dataset_ratio import style_ratio_item
-from codes.ui.widgets import (
+from codes.ui.core.common import _make_selectable
+from codes.ui.dialogs.dataset_ratio import style_ratio_item
+from codes.ui.widgets.controls import (
     _CopyableListWidget,
     _CopyableTableWidget,
     _FindDuplicatesThread,

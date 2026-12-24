@@ -1,4 +1,4 @@
-# codes/ui/task_run.py
+# codes/ui/pages/task_run.py
 # 任务运行控制：启动/继续/取消、子进程事件、阶段进度与完成状态。
 # 界面组合与共享状态栏辅助在 tasks_page.py，日志同步在 task_log.py。
 from __future__ import annotations
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QMessageBox
 from codes.pipeline import task as task_store
 from codes.pipeline.config import PipelineConfig
 from codes.pipeline.stage_specs import stage_label
-from codes.ui.common import (
+from codes.ui.core.common import (
     STATUS_COLORS,
     _default_stage_list,
     _fmt_duration,

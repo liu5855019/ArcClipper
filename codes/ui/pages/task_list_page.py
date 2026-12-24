@@ -1,4 +1,4 @@
-# codes/ui/task_list_page.py
+# codes/ui/pages/task_list_page.py
 # 任务列表页：扫描任务目录、展示任务表格、进入详情、删除任务与打开输出目录。
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from codes.pipeline import task as task_store
-from codes.ui.common import (
+from codes.ui.core.common import (
     STATUS_COLORS,
     _fmt_duration,
     _page_header,
@@ -32,7 +32,7 @@ from codes.ui.common import (
     _task_key,
     sport_icon,
 )
-from codes.ui.widgets import _CopyableTableWidget
+from codes.ui.widgets.controls import _CopyableTableWidget
 
 _SPORT_ICON_SIZE = QSize(22, 22)
 

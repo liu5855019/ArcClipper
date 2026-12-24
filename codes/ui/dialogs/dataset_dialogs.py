@@ -1,4 +1,4 @@
-# codes/ui/dataset_dialogs.py
+# codes/ui/dialogs/dataset_dialogs.py
 # 数据集分类统计对话框；去重预览在 dedupe_dialog.py，按分类浏览/编辑在 players_editor.py。
 # 这里保留 DedupeReviewDialog 与 DatasetActionBrowserDialog 的模块级导入，方便测试替换。
 
@@ -28,11 +28,11 @@ from codes.pipeline.export_dataset import (
     RECOMMENDED_RATIOS,
     dataset_counts,
 )
-from codes.ui.common import _make_selectable
-from codes.ui.dataset_ratio import RATIO_GAP, style_ratio_item
-from codes.ui.dedupe_dialog import DedupeReviewDialog
-from codes.ui.players_editor import DatasetActionBrowserDialog
-from codes.ui.widgets import _CopyableTableWidget
+from codes.ui.core.common import _make_selectable
+from codes.ui.dialogs.dataset_ratio import RATIO_GAP, style_ratio_item
+from codes.ui.dialogs.dedupe_dialog import DedupeReviewDialog
+from codes.ui.dialogs.players_editor import DatasetActionBrowserDialog
+from codes.ui.widgets.controls import _CopyableTableWidget
 
 
 class DatasetSummaryDialog(QDialog):

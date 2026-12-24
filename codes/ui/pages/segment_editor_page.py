@@ -1,4 +1,4 @@
-# codes/ui/segment_editor_page.py
+# codes/ui/pages/segment_editor_page.py
 # 分段编辑页：逐段播放、删除分段、按剩余分段重新合成成片。
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ from PySide6.QtWidgets import (
 from codes.pipeline import task as task_store
 from codes.pipeline.clip import delete_segment, segment_duration, segment_span
 from codes.pipeline.stage_specs import merged_video_path
-from codes.ui.common import _make_selectable, _segment_files, _task_stem
-from codes.ui.widgets import _MergeThread
+from codes.ui.core.common import _make_selectable, _segment_files, _task_stem
+from codes.ui.widgets.controls import _MergeThread
 
 
 class SegmentEditorPageMixin:
