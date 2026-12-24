@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from codes.pipeline import task as task_store
 from codes.pipeline.clip import delete_segment, segment_duration, segment_span
+from codes.pipeline.stage_specs import merged_video_path
 from codes.ui.common import _make_selectable, _segment_files, _task_stem
 from codes.ui.widgets import _MergeThread
 
@@ -236,7 +237,7 @@ class SegmentEditorPageMixin:
             QMessageBox.information(self, "没有分段", "没有可合成的分段文件。")
             return
         task = self._task_by_path.get(self._detail_task_path) or {}
-        merged = self._segment_work / f"{_task_stem(task)}_cliped.mp4"
+        merged = merged_video_path(self._segment_work, _task_stem(task))
         thread = _MergeThread(self._segment_work, merged, self)
         self._merge_thread = thread
         self.segment_merge_btn.setEnabled(False)

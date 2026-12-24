@@ -8,19 +8,15 @@ import re
 import subprocess
 from pathlib import Path
 
+from .stage_specs import segments_dir
+
 # 注意：ffmpeg 相关工具在函数里再导入。codes.tools.video_utils 会 import codes.logger，
 # 而 loguru 在打包后的窗口程序里（sys.stderr 为 None）会在 import 时抛错，
 # 所以界面进程启动时不能碰它。
 
 # 分段目录名与文件名规则（与 codes/pipeline/clip_video.py 的 clip_segments 保持一致）
-SEGMENTS_DIR_NAME = "segments"
 SEGMENT_GLOB = "segment_*.mp4"
 _SEGMENT_NAME_RE = re.compile(r"_s(?P<start>[0-9.]+)-(?P<end>[0-9.]+)\.mp4$")
-
-
-def segments_dir(work: Path) -> Path:
-    """任务工作目录下的分段目录。"""
-    return Path(work) / SEGMENTS_DIR_NAME
 
 
 def segment_span(path: Path) -> tuple[float, float] | None:

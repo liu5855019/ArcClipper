@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 from codes.pipeline import task as task_store
 from codes.pipeline.config import PipelineConfig
 from codes.pipeline.export_dataset import CONFIDENCE_THRESHOLD
+from codes.pipeline.stage_specs import merged_video_path
 from codes.ui.common import (
     PREVIEW_STAGES,
     STAGE_STATUS_COLORS,
@@ -43,10 +44,8 @@ from codes.ui.common import (
     _detail_meta_text,
     _make_selectable,
     _path_size_text,
-    _read_task_log,
     _stage_artifacts,
     _stages_for_task,
-    _task_log_path,
     _task_stem,
 )
 from codes.ui.task_export import TaskExportMixin
@@ -190,6 +189,7 @@ class TaskDetailPageMixin(TaskExportMixin):
         self.log.setFont(QFont("Consolas", 9))
         self.log.setPlaceholderText("任务开始后，日志会直接写入这个任务的日志文件并显示在这里。")
         layout.addWidget(self.log, 1)
+        self._init_log_view_state()
         return box
 
     def _edit_task(self) -> None:
@@ -447,11 +447,7 @@ class TaskDetailPageMixin(TaskExportMixin):
             self._render_detail(task)
 
     def _render_log(self, task_path: str, work: Path) -> None:
-        text = _read_task_log(work)
-        self.log_path_label.setText(f"日志文件：{_task_log_path(work)}")
-        self.log.setPlainText(text)
-        scrollbar = self.log.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        self._sync_log_view(task_path, work)
 
     def _on_stage_double_click(self, item: QTableWidgetItem) -> None:
         self._open_stage_row(item.row())
@@ -489,7 +485,7 @@ class TaskDetailPageMixin(TaskExportMixin):
             self._open_segment_editor()
             return
         if key == "merge":
-            merged = work / f"{stem}_cliped.mp4"
+            merged = merged_video_path(work, stem)
             if merged.is_file():
                 self._open_path(str(merged))
             else:

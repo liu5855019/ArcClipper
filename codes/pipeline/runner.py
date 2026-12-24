@@ -15,6 +15,20 @@ from pathlib import Path
 from .config import PipelineConfig
 from .errors import Cancelled
 from .selfcheck import probe_video
+from .stage_specs import (
+    action_json_path,
+    annotated_video_path,
+    frame_dirs,
+    frame_json_path,
+    merged_video_path,
+    players_json_path,
+    predict_json_path,
+    segments_dir,
+    smooth_json_path,
+    stage_keys,
+    stage_label,
+    vote_json_path,
+)
 
 
 class Hooks:
@@ -37,42 +51,42 @@ class Context:
     width: int | None = None
     height: int | None = None
 
-    # ---- 产物路径（与各模块默认命名一致）----
+    # ---- 产物路径（统一由 stage_specs 提供）----
     @property
     def predict_json(self) -> Path:
-        return self.work / f"{self.stem}_1_person_predict.json"
+        return predict_json_path(self.work, self.stem)
 
     @property
     def players_json(self) -> Path:
-        return self.work / f"{self.stem}_2_roi_players.json"
+        return players_json_path(self.work, self.stem)
 
     @property
     def action_json(self) -> Path:
-        return self.work / f"{self.stem}_3_classify_action.json"
+        return action_json_path(self.work, self.stem)
 
     @property
     def frame_json(self) -> Path:
-        return self.work / f"{self.stem}_4_classify_frame.json"
+        return frame_json_path(self.work, self.stem)
 
     @property
     def smooth_json(self) -> Path:
-        return self.work / f"{self.stem}_4_2_class_frame_smooth.json"
+        return smooth_json_path(self.work, self.stem)
 
     @property
     def vote_json(self) -> Path:
-        return self.work / f"{self.stem}_4_3_class_frame_vote.json"
+        return vote_json_path(self.work, self.stem)
 
     @property
     def annotated_mp4(self) -> Path:
-        return self.work / f"{self.stem}_4_3_class_frame_vote_annotated.mp4"
+        return annotated_video_path(self.work, self.stem)
 
     @property
     def merged_mp4(self) -> Path:
-        return self.work / f"{self.stem}_cliped.mp4"
+        return merged_video_path(self.work, self.stem)
 
     @property
     def segments_dir(self) -> Path:
-        return self.work / "segments"
+        return segments_dir(self.work)
 
 
 # --------------------------------------------------------------------------
@@ -142,10 +156,10 @@ def _remove(path: Path) -> None:
 
 
 def _newest_frames(work: Path) -> Path | None:
-    dirs = sorted(
-        (p for p in work.glob("frames_*") if p.is_dir() and any(p.iterdir())),
-        key=lambda p: p.name,
-    )
+    dirs = [
+        path for path in frame_dirs(work)
+        if path.is_dir() and any(path.iterdir())
+    ]
     return dirs[-1] if dirs else None
 
 
@@ -477,62 +491,59 @@ class StageDef:
 
 
 def _stage_defs(cfg: PipelineConfig) -> list[StageDef]:
-    defs = [
-        StageDef(
-            "frames", "抽帧", _run_frames,
+    defs = {
+        "frames": StageDef(
+            "frames", stage_label("frames"), _run_frames,
             lambda c: c.frames_dir is not None and any(c.frames_dir.iterdir()),
             lambda c: list(c.work.glob("frames_*")),
         ),
-        StageDef(
-            "predict", "人物检测", _run_predict,
+        "predict": StageDef(
+            "predict", stage_label("predict"), _run_predict,
             lambda c: _ready_json(c.predict_json),
             lambda c: [c.predict_json],
         ),
-        StageDef(
-            "players", "选区找人", _run_players,
+        "players": StageDef(
+            "players", stage_label("players"), _run_players,
             lambda c: _ready_json(c.players_json),
             lambda c: [c.players_json],
         ),
-        StageDef(
-            "action", "动作分类", _run_action,
+        "action": StageDef(
+            "action", stage_label("action"), _run_action,
             lambda c: _ready_json(c.action_json),
             lambda c: [c.action_json],
         ),
-        StageDef(
-            "frame", "帧状态", _run_frame,
+        "frame": StageDef(
+            "frame", stage_label("frame"), _run_frame,
             lambda c: _ready_json(c.frame_json),
             lambda c: [c.frame_json],
         ),
-        StageDef(
-            "smooth", "状态平滑", _run_smooth,
+        "smooth": StageDef(
+            "smooth", stage_label("smooth"), _run_smooth,
             lambda c: _ready_json(c.smooth_json),
             lambda c: [c.smooth_json],
         ),
-        StageDef(
-            "vote", "滑动投票", _run_vote,
+        "vote": StageDef(
+            "vote", stage_label("vote"), _run_vote,
             lambda c: _ready_json(c.vote_json),
             lambda c: [c.vote_json],
         ),
-    ]
-
-    if cfg.annotate:
-        defs.append(StageDef(
-            "annotate", "标注视频", _run_annotate,
+        "annotate": StageDef(
+            "annotate", stage_label("annotate"), _run_annotate,
             lambda c: _ready_video(c.annotated_mp4),
             lambda c: [c.annotated_mp4],
-        ))
-
-    defs.append(StageDef(
-        "segments", "回合分段", _run_segments,
-        _ready_segments,
-        lambda c: [c.segments_dir],
-    ))
-    defs.append(StageDef(
-        "merge", "合成成片", _run_merge,
-        _ready_merge,
-        lambda c: [c.merged_mp4],
-    ))
-    return defs
+        ),
+        "segments": StageDef(
+            "segments", stage_label("segments"), _run_segments,
+            _ready_segments,
+            lambda c: [c.segments_dir],
+        ),
+        "merge": StageDef(
+            "merge", stage_label("merge"), _run_merge,
+            _ready_merge,
+            lambda c: [c.merged_mp4],
+        ),
+    }
+    return [defs[key] for key in stage_keys(bool(cfg.annotate))]
 
 
 # --------------------------------------------------------------------------

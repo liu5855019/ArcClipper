@@ -11,7 +11,17 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
+from codes.pipeline import stage_specs
 from codes.pipeline import task as task_store
+from codes.pipeline.stage_specs import (
+    segment_files,
+    stage_artifacts,
+    stage_keys,
+    stage_label,
+)
+
+PREVIEW_STAGES = stage_specs.PREVIEW_STAGES
+STAGE_SPECS = stage_specs.STAGE_SPECS
 
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".flv", ".wmv", ".m4v", ".ts", ".webm"}
 
@@ -32,26 +42,10 @@ STAGE_STATUS_COLORS = {
     "已取消": "#6e7781",
 }
 
-STAGE_SPECS = [
-    ("frames", "抽帧"),
-    ("predict", "人物检测"),
-    ("players", "选区找人"),
-    ("action", "动作分类"),
-    ("frame", "帧状态"),
-    ("smooth", "状态平滑"),
-    ("vote", "滑动投票"),
-    ("annotate", "标注视频"),
-    ("segments", "回合分段"),
-    ("merge", "合成成片"),
-]
-
 STEP_TITLES = ["1  视频与选区", "2  参数与输出"]
 
 # 新建任务时的默认选区：画面居中、占比 0.8 的四点矩形（左右上下各留 10%）。
 DEFAULT_ROI_MARGIN = 0.1
-
-# 双击这些阶段时，先把 JSON 结果画成抽样预览图，而不是直接打开产物文件。
-PREVIEW_STAGES = {"predict", "players", "action"}
 
 def _table_tennis_icon() -> QIcon:
     """画一个乒乓球拍 + 球的图标，避免依赖外部图片资源。"""
@@ -180,9 +174,14 @@ def _task_stem(task: dict) -> str:
 def _default_stage_list(cfg: dict) -> list[dict]:
     annotate = bool(cfg.get("annotate"))
     return [
-        {"key": key, "label": label, "status": "等待中", "elapsed": None, "message": ""}
-        for key, label in STAGE_SPECS
-        if key != "annotate" or annotate
+        {
+            "key": key,
+            "label": stage_label(key),
+            "status": "等待中",
+            "elapsed": None,
+            "message": "",
+        }
+        for key in stage_keys(annotate)
     ]
 
 def _stages_for_task(task: dict, work: Path) -> list[dict]:
@@ -225,29 +224,10 @@ def _annotated_path(task: dict, work: Path) -> str:
 
 def _segment_files(work: Path) -> list[Path]:
     """任务目录下的回合分段文件（按文件名排序）。"""
-    seg_dir = work / "segments"
-    if not seg_dir.is_dir():
-        return []
-    return sorted(path for path in seg_dir.glob("segment_*.mp4") if path.is_file())
+    return segment_files(work)
 
 def _stage_artifacts(work: Path, stem: str, key, cfg: dict) -> list[Path]:
-    if key == "frames":
-        return sorted(path for path in work.glob("frames_*") if path.exists())
-    mapping = {
-        "predict": [work / f"{stem}_1_person_predict.json"],
-        "players": [work / f"{stem}_2_roi_players.json"],
-        "action": [work / f"{stem}_3_classify_action.json"],
-        "frame": [work / f"{stem}_4_classify_frame.json"],
-        "smooth": [work / f"{stem}_4_2_class_frame_smooth.json"],
-        "vote": [work / f"{stem}_4_3_class_frame_vote.json"],
-        "annotate": [work / f"{stem}_4_3_class_frame_vote_annotated.mp4"],
-    }
-    if key == "segments":
-        return _segment_files(work)
-    if key == "merge":
-        merged = work / f"{stem}_cliped.mp4"
-        return [merged] if merged.exists() else []
-    return [path for path in mapping.get(key, []) if path.exists()]
+    return stage_artifacts(work, stem, key, cfg)
 
 def _task_log_path(work: Path) -> Path:
     """每个任务一个日志文件，界面上显示的就是它的内容。"""

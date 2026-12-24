@@ -16,6 +16,7 @@ from codes.pipeline.export_dataset import (
     dataset_dir,
     players_export_dir,
 )
+from codes.pipeline.stage_specs import action_json_path
 from codes.ui.common import STATUS_COLORS, _stage_artifacts, _task_stem
 from codes.ui.dataset_dialogs import DatasetSummaryDialog
 from codes.ui.players_editor import PlayersEditorDialog
@@ -49,7 +50,7 @@ class TaskExportMixin:
         self.detail_players_edit_btn.hide()
         self.detail_players_export_btn.show()
         frames = bool(_stage_artifacts(work, stem, "frames", task.get("config") or {}))
-        action_ok = (work / f"{stem}_3_classify_action.json").is_file()
+        action_ok = action_json_path(work, stem).is_file()
         target_dir = dataset_dir(out_root, dataset_name, sport)
         dataset_exists = target_dir.exists()
         self.detail_players_export_btn.setEnabled(
@@ -133,7 +134,7 @@ class TaskExportMixin:
         if not frames:
             QMessageBox.information(self, "导出数据集", "还没有抽帧结果，先完成「抽帧」阶段。")
             return
-        action_source = work / f"{stem}_3_classify_action.json"
+        action_source = action_json_path(work, stem)
         if not action_source.is_file():
             QMessageBox.information(
                 self, "导出数据集", "还没有动作分类结果，先完成「动作分类」阶段。"
