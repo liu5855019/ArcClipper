@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
+    QCheckBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -25,6 +26,8 @@ from codes.pipeline.clip import delete_segment, segment_duration, segment_span
 from codes.pipeline.stage_specs import merged_video_path
 from codes.ui.core.common import _make_selectable, _segment_files, _task_stem
 from codes.ui.widgets.controls import _MergeThread
+
+_SEGMENT_VOLUME_DEFAULT = 80
 
 
 class SegmentEditorPageMixin:
@@ -55,6 +58,7 @@ class SegmentEditorPageMixin:
 
         self.segment_player = QMediaPlayer(self)
         self.segment_audio = QAudioOutput(self)
+        self.segment_audio.setVolume(_SEGMENT_VOLUME_DEFAULT / 100.0)
         self.segment_player.setAudioOutput(self.segment_audio)
         self.segment_video = QVideoWidget()
         self.segment_video.setMinimumHeight(260)
@@ -65,6 +69,9 @@ class SegmentEditorPageMixin:
         self.segment_play_btn = QPushButton("播放")
         self.segment_play_btn.clicked.connect(self._toggle_segment_play)
         controls.addWidget(self.segment_play_btn)
+        self.segment_continuous_checkbox = QCheckBox("连续播放")
+        self.segment_continuous_checkbox.setToolTip("当前分段播放结束后自动播放下一段")
+        controls.addWidget(self.segment_continuous_checkbox)
         self.segment_slider = QSlider(Qt.Orientation.Horizontal)
         self.segment_slider.setRange(0, 0)
         self.segment_slider.sliderMoved.connect(self._on_segment_slider_moved)
@@ -72,6 +79,16 @@ class SegmentEditorPageMixin:
         self.segment_time_label = _make_selectable(QLabel("0:00.0 / 0:00.0"))
         self.segment_time_label.setStyleSheet("color:#6e7781;")
         controls.addWidget(self.segment_time_label)
+        self.segment_volume_label = QLabel()
+        controls.addWidget(self.segment_volume_label)
+        self.segment_volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.segment_volume_slider.setRange(0, 100)
+        self.segment_volume_slider.setValue(_SEGMENT_VOLUME_DEFAULT)
+        self.segment_volume_slider.setFixedWidth(96)
+        self.segment_volume_slider.setToolTip("调节分段播放音量")
+        self.segment_volume_slider.valueChanged.connect(self._on_segment_volume_changed)
+        controls.addWidget(self.segment_volume_slider)
+        self._on_segment_volume_changed(self.segment_volume_slider.value())
         layout.addLayout(controls)
 
         listing = QGroupBox("所有分段")
@@ -101,6 +118,7 @@ class SegmentEditorPageMixin:
         self.segment_player.positionChanged.connect(self._on_segment_position)
         self.segment_player.durationChanged.connect(self._on_segment_duration)
         self.segment_player.playbackStateChanged.connect(self._on_segment_state)
+        self.segment_player.mediaStatusChanged.connect(self._on_segment_media_status)
         return page
 
     def _open_segment_editor(self) -> None:
@@ -112,11 +130,11 @@ class SegmentEditorPageMixin:
         self._segment_work = Path(self._detail_task_path).parent
         self.segment_title.setText(f"分段编辑 - {_task_stem(task)}")
         self.segment_hint.setText("点击下面的分段即可在上方播放；删除后点「重新合成」更新成片。")
-        self._load_segment_strip()
         self.tasks_stack.setCurrentIndex(2)
+        self._load_segment_strip(autoplay_first=True)
         self._update_actions()
 
-    def _load_segment_strip(self) -> None:
+    def _load_segment_strip(self, autoplay_first: bool = False) -> None:
         while self.segment_strip_layout.count():
             item = self.segment_strip_layout.takeAt(0)
             widget = item.widget()
@@ -153,7 +171,7 @@ class SegmentEditorPageMixin:
             self._segment_buttons.append(button)
         self.segment_strip_layout.addStretch(1)
         self.segment_merge_btn.setEnabled(True)
-        self._select_segment(self._segment_paths[0], autoplay=False)
+        self._select_segment(self._segment_paths[0], autoplay=autoplay_first)
 
     def _select_segment(self, path: Path, autoplay: bool = True) -> None:
         self._segment_selected = Path(path)
@@ -190,10 +208,31 @@ class SegmentEditorPageMixin:
         playing = state == QMediaPlayer.PlaybackState.PlayingState
         self.segment_play_btn.setText("暂停" if playing else "播放")
 
+    def _on_segment_media_status(self, status) -> None:
+        if status != QMediaPlayer.MediaStatus.EndOfMedia:
+            return
+        if not self.segment_continuous_checkbox.isChecked():
+            return
+        current = self._segment_selected
+        if current is None:
+            return
+        try:
+            index = self._segment_paths.index(current)
+        except ValueError:
+            return
+        if index + 1 >= len(self._segment_paths):
+            return
+        self._select_segment(self._segment_paths[index + 1], autoplay=True)
+
     def _update_segment_time(self) -> None:
         position = self.segment_player.position() / 1000.0
         duration = self.segment_player.duration() / 1000.0
         self.segment_time_label.setText(f"{_fmt_seconds(position)} / {_fmt_seconds(duration)}")
+
+    def _on_segment_volume_changed(self, value: int) -> None:
+        volume = max(0, min(100, int(value)))
+        self.segment_audio.setVolume(volume / 100.0)
+        self.segment_volume_label.setText(f"音量 {volume}%")
 
     def _stop_segment_player(self) -> None:
         self.segment_player.stop()
