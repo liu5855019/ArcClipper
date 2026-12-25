@@ -134,10 +134,12 @@ def _ready_segments(ctx: Context) -> bool:
 
 
 def _ready_merge(ctx: Context) -> bool:
-    """成片可播放，且当前所有分段都可播放（分段被删/被改时成片需要重合成）。"""
-    from .clip import list_segment_files
+    """成片可播放、音画时长正常，且当前所有分段都可播放（分段被删/被改时需重合成）。"""
+    from .clip import list_segment_files, merged_video_timing_ok
 
     if not _ready_video(ctx.merged_mp4):
+        return False
+    if not merged_video_timing_ok(ctx.merged_mp4):
         return False
     files = list_segment_files(ctx.work)
     if not files:

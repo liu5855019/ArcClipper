@@ -38,6 +38,7 @@ from pathlib import Path
 
 import cv2
 
+from codes.pipeline.clip import SEGMENT_AUDIO_BITRATE
 from codes.tools.video_utils import (
     CREATE_NO_WINDOW,
     ffmpeg_path,
@@ -186,6 +187,27 @@ def merge_intervals(rallies):
     return merged
 
 
+def _cut_segment(video_path, s, e, out_path, encoder, quality, maxrate, bufsize):
+    """裁剪单个回合片段：视频重编码、音频重编码为 AAC，时间戳从 0 开始。
+
+    不能用 `-c:a copy`：input seeking 时 AAC 可能带上关键帧前的预卷（负 PTS），
+    后续按时间戳拼接成片会在触点出现异常音频包和帧间隔，播放时表现为卡顿。
+    `setpts=PTS-STARTPTS` 保证视频首帧从 0 开始（不同关键帧/编码器下 input seek
+    的首帧 PTS 可能是 0，也可能是 0.0167 左右）。
+    """
+    dur = e - s
+    cmd = [ffmpeg_path, "-y", "-v", "error",
+           "-ss", f"{s:.3f}", "-t", f"{dur:.3f}", "-i", str(video_path),
+           "-map", "0:v:0", "-map", "0:a:0?",
+           "-vf", "setpts=PTS-STARTPTS",
+           "-c:v", encoder, *quality,
+           "-maxrate", maxrate, "-bufsize", bufsize,
+           "-c:a", "aac", "-b:a", SEGMENT_AUDIO_BITRATE,
+           str(out_path)]
+    return subprocess.run(cmd, check=False, capture_output=True, text=True,
+                          creationflags=CREATE_NO_WINDOW)
+
+
 def merge_segments(video_path, rallies, out_path, maxrate, bufsize):
     """把分段的回合视频按时间顺序拼接成一个视频。
 
@@ -203,7 +225,9 @@ def merge_segments(video_path, rallies, out_path, maxrate, bufsize):
     for i, (s, e) in enumerate(intervals):
         print(f"[{i:03d}] {to_time_str(s)} - {to_time_str(e)} ({(e - s):5.2f}s)")
 
-    # 每段用 input seeking(-ss 在 -i 前)裁剪, 快速且自动定位到最近关键帧, 再用 concat demuxer 无损拼接(-c copy)。
+    # 每段用 input seeking(-ss 在 -i 前)裁剪, 快速且自动定位到最近关键帧；
+    # 视频按现有编码策略重编码（首帧即关键帧），音频重编码成 AAC 并统一时间戳，
+    # 再用 merge_segment_files 标准化后拼接，避免音频预卷/首帧偏移在接缝处造成卡顿。
     # 编码器按“速度优先”探测（nvenc → qsv → amf → libx264 → mf → libopenh264）；
     # 部分 ffmpeg 构建没有 libx264，会自动退到硬件编码或 libopenh264。
     # 每段都是独立编码、首帧即关键帧，concat 拼接不会缺 IDR。
@@ -212,6 +236,8 @@ def merge_segments(video_path, rallies, out_path, maxrate, bufsize):
     # 质量策略: crf 20 兜底画质(不低于此档), -maxrate/-bufsize 由 detect_target_bitrate 按源码率给出,
     #           使输出码率与源大致同档, 既不显著降画质也不比源文件大太多。
     # 注意: 不要加 -force_key_frames, 它与 input seeking 组合会严重损害画质(整片发糊)。
+    from .clip import merge_segment_files
+
     encoder = resolve_h264_encoder()
     quality = h264_quality_args(encoder, 20, preset="fast")
     with tempfile.TemporaryDirectory() as tmp:
@@ -224,16 +250,7 @@ def merge_segments(video_path, rallies, out_path, maxrate, bufsize):
         it = tqdm(intervals, desc="裁剪分段", unit="段") if tqdm else intervals
         for i, (s, e) in enumerate(it):
             part = tmp_dir / f"part_{i:03d}.mp4"
-            dur = e - s
-            cmd = [ffmpeg_path, "-y", "-ss", f"{s:.3f}", "-t", f"{dur:.3f}",
-                   "-i", video_path,
-                   "-c:v", encoder, *quality,
-                   "-maxrate", maxrate,
-                   "-bufsize", bufsize,
-                   "-c:a", "copy",
-                   str(part)]
-            sub_ok = subprocess.run(cmd, check=False, capture_output=True, text=True,
-                                    creationflags=CREATE_NO_WINDOW)
+            sub_ok = _cut_segment(video_path, s, e, part, encoder, quality, maxrate, bufsize)
             if sub_ok.returncode != 0:
                 print(f"第 {i} 段裁剪失败: {sub_ok.stderr[-300:]}")
                 continue
@@ -241,18 +258,13 @@ def merge_segments(video_path, rallies, out_path, maxrate, bufsize):
         if not parts:
             return None
 
-        list_file = tmp_dir / "concat.txt"
-        list_file.write_text("".join(f"file '{p.resolve()}'\n" for p in parts), encoding="utf-8")
-        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-        cmd = [ffmpeg_path, "-y", "-f", "concat", "-safe", "0",
-               "-i", str(list_file), "-c", "copy", str(out_path)]
-        sub_ok = subprocess.run(cmd, check=False, capture_output=True, text=True,
-                                creationflags=CREATE_NO_WINDOW)
-        if sub_ok.returncode != 0:
-            print(f"合并失败: {sub_ok.stderr[-300:]}")
+        try:
+            merge_segment_files(parts, Path(out_path))
+        except (RuntimeError, ValueError) as exc:
+            print(f"合并失败: {exc}")
             return None
     total_dur = sum(e - s for s, e in intervals)
-    print(f"合并完成: {len(intervals)} 段 -> {out_path} (总时长 {total_dur:.2f}s)")
+    print(f"合并完成: {len(parts)} 段 -> {out_path} (总时长 {total_dur:.2f}s)")
     return str(out_path)
 
 
@@ -273,12 +285,7 @@ def clip_segments(video_path, rallies, out_dir, maxrate, bufsize):
     for i, (s, e, fs, fe, ps, pe) in enumerate(rallies):
         dur = e - s
         out = out_dir / f"segment_{i:03d}_s{s:.2f}-{e:.2f}.mp4"
-        cmd = [ffmpeg_path, "-y", "-ss", f"{s:.3f}", "-t", f"{dur:.3f}",
-               "-i", video_path, "-c:v", encoder, *quality,
-               "-maxrate", maxrate, "-bufsize", bufsize,
-               "-c:a", "copy", str(out)]
-        sub_ok = subprocess.run(cmd, check=False, capture_output=True, text=True,
-                                creationflags=CREATE_NO_WINDOW)
+        sub_ok = _cut_segment(video_path, s, e, out, encoder, quality, maxrate, bufsize)
         if sub_ok.returncode == 0:
             saved.append(str(out))
             print(f"[{i:03d}] {to_time_str(s)} - {to_time_str(e)} ({dur:5.2f}s)  {s:.2f}-{e:.2f}s  发球{fs:.2f}-{fe:.2f} 打球{ps:.2f}-{pe:.2f}")
