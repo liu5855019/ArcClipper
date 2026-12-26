@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from codes.pipeline.export_dataset import (
     ACTION_ZH,
     ACTIONS,
+    TODO_DIR,
     delete_label,
     move_label,
     save_labels,
@@ -29,6 +30,9 @@ from codes.ui.widgets.controls import _ImageView
 _SELECTED_ACTION_STYLE = (
     "QPushButton{background:#ddf4ff; color:#0969da; font-weight:bold;}"
 )
+# 右侧按钮列固定宽度，避免分类/预测文字长度或高亮加粗导致按钮宽度跳动。
+_ACTION_COL_WIDTH = 160
+_ACTION_BUTTON_HEIGHT = 50
 
 
 class DatasetImageEditorDialog(QDialog):
@@ -116,6 +120,7 @@ class DatasetImageEditorDialog(QDialog):
         nav_row = QHBoxLayout()
         self.prev_btn = QPushButton("← 上一张")
         self.prev_btn.setToolTip("快捷键：←")
+        self.prev_btn.setFixedSize(120, 42)
         self.prev_btn.clicked.connect(lambda: self._go(-1))
         nav_row.addWidget(self.prev_btn)
         self.counter_label = _make_selectable(QLabel(""))
@@ -124,6 +129,7 @@ class DatasetImageEditorDialog(QDialog):
         nav_row.addWidget(self.counter_label, 1)
         self.next_btn = QPushButton("下一张 →")
         self.next_btn.setToolTip("快捷键：→")
+        self.next_btn.setFixedSize(120, 42)
         self.next_btn.clicked.connect(lambda: self._go(1))
         nav_row.addWidget(self.next_btn)
         left_col.addLayout(nav_row)
@@ -133,22 +139,27 @@ class DatasetImageEditorDialog(QDialog):
         action_col.addStretch(1)
         self.class_label = _make_selectable(QLabel(""))
         self.class_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.class_label.setWordWrap(True)
+        self.class_label.setFixedWidth(_ACTION_COL_WIDTH)
         self.class_label.setStyleSheet("font-weight:bold; font-size:15px;")
+        self._reserve_class_label_height()
         action_col.addWidget(self.class_label)
         self.conf_label = _make_selectable(QLabel(""))
         self.conf_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.conf_label.setWordWrap(True)
+        self.conf_label.setFixedWidth(_ACTION_COL_WIDTH)
         self.conf_label.setStyleSheet("font-size:13px;")
         action_col.addWidget(self.conf_label)
         action_col.addSpacing(8)
         for index, action in enumerate(ACTIONS, start=1):
             button = QPushButton(f"{index} {ACTION_ZH.get(action, action)}")
             button.setToolTip(f"{action}（快捷键 {index}）")
-            button.setMinimumSize(150, 50)
+            button.setFixedSize(_ACTION_COL_WIDTH, _ACTION_BUTTON_HEIGHT)
             button.clicked.connect(lambda _=False, a=action: self._apply_action(a))
             self._action_buttons[action] = button
             action_col.addWidget(button)
         self.delete_btn = QPushButton("删除 (Del)")
-        self.delete_btn.setMinimumSize(150, 50)
+        self.delete_btn.setFixedSize(_ACTION_COL_WIDTH, _ACTION_BUTTON_HEIGHT)
         self.delete_btn.setStyleSheet("color:#cf222e;")
         self.delete_btn.clicked.connect(self._delete_current)
         action_col.addWidget(self.delete_btn)
@@ -157,6 +168,41 @@ class DatasetImageEditorDialog(QDialog):
         content_row.addLayout(left_col, 1)
         content_row.addLayout(action_col, 0)
         layout.addLayout(content_row, 1)
+
+    def _reserved_class_texts(self) -> list[str]:
+        """估算分类标题区最大高度用的候选文案，避免切换图片时按钮上下跳动。"""
+        records: list[dict | None] = [
+            {"action": action, "action_conf": 0.0} for action in ACTIONS
+        ]
+        records.extend([
+            {"action": TODO_DIR, "action_conf": None},
+            {"action": None, "action_conf": None},
+            None,
+        ])
+        texts: list[str] = []
+        for record in records:
+            text = self._class_text(record)
+            if text and text not in texts:
+                texts.append(text)
+        return texts
+
+    def _reserve_class_label_height(self) -> None:
+        texts = self._reserved_class_texts()
+        if not texts:
+            return
+        label = self.class_label
+        label.ensurePolished()
+        height = 0
+        for text in texts:
+            label.setText(text)
+            height = max(
+                height,
+                label.heightForWidth(_ACTION_COL_WIDTH),
+                label.sizeHint().height(),
+            )
+        label.setText("")
+        if height > 0:
+            label.setFixedHeight(height)
 
     def _bind_shortcuts(self) -> None:
         self._bind("Left", lambda: self._go(-1))
