@@ -28,6 +28,9 @@ JPEG_QUALITY = 95
 LABELS_NAME = "labels.json"
 # 去重时重复图的存放目录（相对数据集根目录），保留原文件方便反悔。
 DUPLICATES_DIR = "_duplicates"
+# 旧版本把未分类图片放在 todo/ 文件夹；汇总里单独显示，不计入动作分类合计与比例。
+TODO_DIR = "todo"
+TODO_ZH = "未分类"
 # 感知哈希汉明距离阈值：0 只去几乎相同的图，5 能去掉同一人连续帧的近似裁剪。
 DEDUPE_THRESHOLD = 5
 
@@ -59,6 +62,26 @@ RECOMMENDED_RATIOS = {
 }
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+
+def action_label(action: str) -> str:
+    """分类显示名：动作用「中文（action）」，todo 用「未分类（todo）」。"""
+    if action == TODO_DIR:
+        return f"{TODO_ZH}（{TODO_DIR}）"
+    return f"{ACTION_ZH.get(action, action)}（{action}）"
+
+
+def todo_image_count(export_dir: str | Path) -> int:
+    """统计数据集目录下 todo/ 里的未分类图片数量。"""
+    folder = Path(export_dir) / TODO_DIR
+    try:
+        return sum(
+            1
+            for path in folder.iterdir()
+            if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+        )
+    except OSError:
+        return 0
 
 
 def dataset_counts(export_dir: str | Path) -> dict[str, int]:

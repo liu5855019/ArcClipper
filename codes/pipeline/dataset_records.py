@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .export_dataset import ACTIONS, IMAGE_SUFFIXES, load_labels
+from .export_dataset import ACTIONS, IMAGE_SUFFIXES, TODO_DIR, load_labels
 
 
 def record_from_filename(name: str) -> dict:
@@ -66,28 +66,56 @@ def load_root_records(export_dir: str | Path) -> tuple[list[dict], list[dict], b
     return kept, pending, dirty
 
 
+def _has_prediction(record: dict) -> bool:
+    action = record.get("action")
+    return bool(action) and action != TODO_DIR
+
+
 def load_action_records(
     export_dir: str | Path,
     action: str,
 ) -> tuple[list[dict], list[dict]]:
     """读取某个动作文件夹下的图片记录，缺失 labels 记录时按文件名补齐。
 
+    旧版 labels.json 可能把图片记成根目录裸文件名（如 "x.jpg"），图片实际
+    已移进 todo/ 或动作文件夹；根目录没有同名图片时沿用这条记录里的预测
+    结果，并把 file 改成当前相对路径。
     第二个返回值是该分类下按文件名排序的待浏览记录。
     """
     folder = Path(export_dir)
     labels = load_labels(folder)
-    by_file = {
-        str(record.get("file") or "").replace("\\", "/"): record
-        for record in labels
-    }
+    by_file: dict[str, dict] = {}
+    by_name: dict[str, dict] = {}
+    for record in labels:
+        relative = str(record.get("file") or "").replace("\\", "/")
+        by_file[relative] = record
+        if "/" not in relative:
+            by_name[relative] = record
     pending: list[dict] = []
     for path in image_files(folder / action):
         relative = f"{action}/{path.name}"
         record = by_file.get(relative)
-        if record is None:
-            record = record_from_filename(path.name)
-            record["file"] = relative
-            record["action"] = action
-            labels.append(record)
+        if record is not None:
+            # 已有相对路径记录但缺预测时，用旧的裸文件名记录补上预测结果。
+            predicted = by_name.get(path.name)
+            if (
+                not _has_prediction(record)
+                and predicted is not None
+                and _has_prediction(predicted)
+            ):
+                record["action"] = predicted.get("action")
+                record["action_conf"] = predicted.get("action_conf")
+        else:
+            predicted = by_name.get(path.name)
+            if predicted is not None and not (folder / path.name).is_file():
+                record = predicted
+                record["file"] = relative
+                by_file[relative] = record
+            else:
+                record = record_from_filename(path.name)
+                record["file"] = relative
+                record["action"] = None if action == TODO_DIR else action
+                labels.append(record)
+                by_file[relative] = record
         pending.append(record)
     return labels, pending

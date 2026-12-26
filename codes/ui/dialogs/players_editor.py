@@ -16,7 +16,7 @@ from codes.pipeline.dataset_records import (
     load_action_records,
     load_root_records,
 )
-from codes.pipeline.export_dataset import ACTION_ZH
+from codes.pipeline.export_dataset import ACTION_ZH, TODO_DIR, action_label
 from codes.ui.core.common import _make_selectable
 from codes.ui.dialogs.dataset_image_dialog import DatasetImageEditorDialog
 
@@ -34,12 +34,11 @@ class DatasetActionBrowserDialog(DatasetImageEditorDialog):
         self._dirty = False
 
     def _window_title(self) -> str:
-        return f"浏览数据集 - {self._export_dir.parent.name} / {self._action}"
+        return f"浏览数据集 - {self._export_dir.parent.name} / {action_label(self._action)}"
 
     def _build_summary_label(self) -> QLabel:
-        zh = ACTION_ZH.get(self._action, self._action)
         label = _make_selectable(
-            QLabel(f"{zh}（{self._action}）· 共 {len(self._pending)} 张")
+            QLabel(f"{action_label(self._action)} · 共 {len(self._pending)} 张")
         )
         label.setStyleSheet("color:#57606a;")
         return label
@@ -52,13 +51,22 @@ class DatasetActionBrowserDialog(DatasetImageEditorDialog):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._folder)))
 
     def _class_text(self, record: dict | None) -> str:
-        zh = ACTION_ZH.get(self._action, self._action)
-        return f"当前分类：{zh}（{self._action}）"
+        current = f"当前分类：{action_label(self._action)}"
+        if self._action != TODO_DIR:
+            return current
+        predicted = record.get("action") if record else None
+        if predicted and predicted != TODO_DIR:
+            return f"{current}\n预测：{action_label(str(predicted))}"
+        return f"{current}\n预测：—"
 
     def _highlight_action(self, record: dict):
+        if self._action == TODO_DIR:
+            return record.get("action")
         return self._action
 
     def _empty_file_text(self) -> str:
+        if self._action == TODO_DIR:
+            return "todo 文件夹里没有未分类图片"
         return "该分类下没有图片"
 
     def _can_apply(self, action: str) -> bool:

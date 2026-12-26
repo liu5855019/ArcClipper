@@ -26,7 +26,10 @@ from codes.pipeline.export_dataset import (
     DEDUPE_THRESHOLD,
     DUPLICATES_DIR,
     RECOMMENDED_RATIOS,
+    TODO_DIR,
+    action_label,
     dataset_counts,
+    todo_image_count,
 )
 from codes.ui.core.common import _make_selectable
 from codes.ui.dialogs.dataset_ratio import RATIO_GAP, style_ratio_item
@@ -98,18 +101,20 @@ class DatasetSummaryDialog(QDialog):
 
     def _refresh(self) -> None:
         counts = dataset_counts(self._export_dir)
+        todo_count = todo_image_count(self._export_dir)
         total = sum(counts.values())
         self.tip.setText(
-            f"共 {total} 张；实际比例高于推荐 {RATIO_GAP:.0%} 以上标红，"
+            f"共 {total} 张；todo 未分类 {todo_count} 张（不计入合计和比例）；"
+            f"实际比例高于推荐 {RATIO_GAP:.0%} 以上标红，"
             f"低于推荐 {RATIO_GAP:.0%} 以上标蓝，差值在 {RATIO_GAP:.0%} 内标绿。"
         )
         table = self.table
-        table.setRowCount(len(counts) + 1)
+        table.setRowCount(len(counts) + 2)
         for row, (action, count) in enumerate(counts.items()):
             ratio = count / total if total else 0.0
             recommended = RECOMMENDED_RATIOS.get(action, 0.0)
             values = [
-                f"{ACTION_ZH.get(action, action)}（{action}）",
+                action_label(action),
                 str(count),
                 f"{ratio:.1%}",
                 f"{recommended:.0%}",
@@ -146,7 +151,30 @@ class DatasetSummaryDialog(QDialog):
             actions_layout.addWidget(dedupe_btn)
             table.setCellWidget(row, 4, actions)
 
-        total_row = len(counts)
+        todo_row = len(counts)
+        for column, text in enumerate(
+            [action_label(TODO_DIR), str(todo_count), "—", "—"]
+        ):
+            item = QTableWidgetItem(text)
+            if column > 0:
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
+            table.setItem(todo_row, column, item)
+        todo_actions = QWidget()
+        todo_layout = QHBoxLayout(todo_actions)
+        todo_layout.setContentsMargins(0, 0, 0, 0)
+        todo_layout.setSpacing(6)
+        todo_browse_btn = QPushButton("浏览")
+        todo_browse_btn.setToolTip("逐张浏览 todo 未分类图片并重新归类")
+        todo_browse_btn.setEnabled(todo_count > 0)
+        todo_browse_btn.clicked.connect(
+            lambda _=False: self._browse_action(TODO_DIR)
+        )
+        todo_layout.addWidget(todo_browse_btn)
+        table.setCellWidget(todo_row, 4, todo_actions)
+
+        total_row = len(counts) + 1
         for column, text in enumerate(["合计", str(total), "100%", "", ""]):
             item = QTableWidgetItem(text)
             font = item.font()
