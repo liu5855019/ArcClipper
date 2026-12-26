@@ -254,6 +254,7 @@ class TaskExportMixin:
             return
         dialog = PlayersEditorDialog(export_dir, self)
         if dialog.is_empty():
+            dialog.save_if_dirty()
             dialog.deleteLater()
             self._show_dataset_summary(export_dir)
             return

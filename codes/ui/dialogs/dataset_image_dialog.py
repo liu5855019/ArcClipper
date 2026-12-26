@@ -21,6 +21,8 @@ from codes.pipeline.export_dataset import (
     ACTIONS,
     TODO_DIR,
     delete_label,
+    has_prediction,
+    label_filename,
     move_label,
     save_labels,
 )
@@ -62,6 +64,10 @@ class DatasetImageEditorDialog(QDialog):
     def _build_summary_label(self) -> QLabel | None:
         return None
 
+    def _source_folder(self) -> Path:
+        """当前浏览图片所在文件夹；编辑数据集根目录时就是数据集根目录。"""
+        return self._export_dir
+
     def _open_dir_tooltip(self) -> str:
         return "打开数据集所在目录"
 
@@ -72,16 +78,13 @@ class DatasetImageEditorDialog(QDialog):
         raise NotImplementedError
 
     def _highlight_action(self, record: dict):
-        return record.get("action")
+        return record.get("action") if has_prediction(record) else None
 
     def _empty_file_text(self) -> str:
         return "没有待编辑的图片"
 
     def _can_apply(self, action: str) -> bool:
         return True
-
-    def _clear_conf(self, record: dict, action: str) -> bool:
-        return record.get("action") != action
 
     # ---- 界面搭建 ----
     def _build_ui(self) -> None:
@@ -218,10 +221,10 @@ class DatasetImageEditorDialog(QDialog):
 
     # ---- labels 保存 ----
     def done(self, result: int) -> None:
-        self._save_if_dirty()
+        self.save_if_dirty()
         super().done(result)
 
-    def _save_if_dirty(self) -> None:
+    def save_if_dirty(self) -> None:
         if not self._dirty:
             return
         try:
@@ -255,12 +258,18 @@ class DatasetImageEditorDialog(QDialog):
                 button.setStyleSheet("")
             return
 
-        path = self._export_dir / str(record.get("file") or "")
+        name = label_filename(record.get("file"))
+        folder = self._source_folder()
+        path = folder / name
+        try:
+            display_path = path.relative_to(self._export_dir).as_posix()
+        except ValueError:
+            display_path = name
         self.view.set_image(path)
         self.counter_label.setText(f"{self._index + 1} / {len(self._pending)}")
-        self.file_label.setText(str(record.get("file") or ""))
-        conf = record.get("action_conf")
-        if isinstance(conf, (int, float)):
+        self.file_label.setText(display_path)
+        if has_prediction(record):
+            conf = float(record.get("action_conf"))
             self.conf_label.setText(f"可信度：{conf:.4f}")
         else:
             self.conf_label.setText("可信度：—")
@@ -291,7 +300,7 @@ class DatasetImageEditorDialog(QDialog):
                 self._export_dir,
                 record,
                 action,
-                clear_conf=self._clear_conf(record, action),
+                source_dir=self._source_folder(),
             )
         except OSError as exc:
             QMessageBox.warning(self, "保存失败", str(exc))
@@ -305,7 +314,11 @@ class DatasetImageEditorDialog(QDialog):
             return
         record = self._pending[self._index]
         try:
-            delete_label(self._export_dir, record)
+            delete_label(
+                self._export_dir,
+                record,
+                source_dir=self._source_folder(),
+            )
         except OSError as exc:
             QMessageBox.warning(self, "删除失败", str(exc))
             return

@@ -2,6 +2,7 @@
 # 为训练数据导出裁剪图：直接读取动作分类结果，按运动项目导出到
 # {output}/tt_datasets/{视频名}_dataset（乒乓球）或 {output}/dmt_datasets/{视频名}_dataset（羽毛球）。
 # 裁剪范围与动作分类推理保持一致：bbox 左右各扩 20%、上下各扩 10%。
+# labels.json 只按文件名记录预测结果（action/action_conf），不记录文件所在文件夹。
 
 from __future__ import annotations
 
@@ -69,6 +70,72 @@ def action_label(action: str) -> str:
     if action == TODO_DIR:
         return f"{TODO_ZH}（{TODO_DIR}）"
     return f"{ACTION_ZH.get(action, action)}（{action}）"
+
+
+def label_filename(value) -> str:
+    """labels.json 的 file 字段只保留文件名，不带所在文件夹。"""
+    text = str(value or "").replace("\\", "/")
+    return text.rsplit("/", 1)[-1]
+
+
+def has_prediction(record: dict | None) -> bool:
+    """记录是否带有模型预测结果；旧版手工分类留下的 action/conf 为空不算预测。"""
+    if not isinstance(record, dict):
+        return False
+    action = record.get("action")
+    conf = record.get("action_conf")
+    if not isinstance(action, str) or not action or action == TODO_DIR:
+        return False
+    return isinstance(conf, (int, float)) and not isinstance(conf, bool)
+
+
+def _prediction_score(record: dict) -> int:
+    action = record.get("action")
+    conf = record.get("action_conf")
+    has_action = isinstance(action, str) and bool(action) and action != TODO_DIR
+    has_conf = isinstance(conf, (int, float)) and not isinstance(conf, bool)
+    if has_action and has_conf:
+        return 3
+    if has_conf:
+        return 2
+    if has_action:
+        return 1
+    return 0
+
+
+def _merge_label_records(first: dict, second: dict) -> dict:
+    """同名旧记录合并：优先保留带预测的记录，空缺字段由另一条补齐。"""
+    if _prediction_score(second) > _prediction_score(first):
+        preferred, other = second, first
+    else:
+        preferred, other = first, second
+    merged = dict(preferred)
+    for key, value in other.items():
+        if key not in merged or merged[key] is None:
+            merged[key] = value
+    merged["file"] = label_filename(preferred.get("file"))
+    return merged
+
+
+def normalize_label_records(records: list) -> list[dict]:
+    """规范化 labels 记录：file 只保留文件名，同名记录按预测优先合并。"""
+    merged_by_name: dict[str, dict] = {}
+    order: list[str] = []
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        name = label_filename(item.get("file"))
+        if not name:
+            continue
+        record = dict(item)
+        record["file"] = name
+        previous = merged_by_name.get(name)
+        if previous is None:
+            merged_by_name[name] = record
+            order.append(name)
+        else:
+            merged_by_name[name] = _merge_label_records(previous, record)
+    return [merged_by_name[name] for name in order]
 
 
 def todo_image_count(export_dir: str | Path) -> int:
@@ -157,13 +224,17 @@ def move_to_duplicates(
     action: str,
     filenames: list[str],
 ) -> int:
-    """把用户选中的图片移到 <数据集>/_duplicates/<分类>/，并同步 labels.json（若存在）。"""
+    """把用户选中的图片移到 <数据集>/_duplicates/<分类>/。
+
+    移到 _duplicates 不算删除，labels.json 里的预测记录保留；只有目标重名被
+    改名时同步更新记录里的文件名。打开编辑器清理记录时会把 _duplicates 也
+    纳入扫描。
+    """
     export_dir = Path(export_dir)
     folder = export_dir / _safe_dir_name(action)
     target_dir = export_dir / DUPLICATES_DIR / _safe_dir_name(action)
-    has_labels = (export_dir / LABELS_NAME).is_file()
-    labels = load_labels(export_dir) if has_labels else []
     moved = 0
+    renamed: dict[str, str] = {}
     for name in filenames:
         source = folder / name
         if not source.is_file():
@@ -176,13 +247,18 @@ def move_to_duplicates(
             index += 1
         source.replace(target)
         moved += 1
-        relative = f"{_safe_dir_name(action)}/{name}"
-        labels = [
-            record for record in labels
-            if str(record.get("file") or "") not in (relative, name)
-        ]
-    if moved and has_labels:
-        save_labels(export_dir, labels)
+        if target.name != name:
+            renamed[name] = target.name
+    if renamed and (export_dir / LABELS_NAME).is_file():
+        labels = load_labels(export_dir)
+        changed = False
+        for record in labels:
+            current = label_filename(record.get("file"))
+            if current in renamed:
+                record["file"] = renamed[current]
+                changed = True
+        if changed:
+            save_labels(export_dir, labels)
     return moved
 
 
@@ -366,13 +442,12 @@ def export_players(
                         target = out_dir / folder / filename if folder else out_dir / filename
                         if folder:
                             target.parent.mkdir(parents=True, exist_ok=True)
-                        file_rel = f"{folder}/{filename}" if folder else filename
                         if cv2.imwrite(
                             str(target), crop,
                             [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY],
                         ):
                             labels.append({
-                                "file": file_rel,
+                                "file": filename,
                                 "frame_index": frame_no,
                                 "pn": f"p{pid}",
                                 "action": action,
@@ -409,58 +484,109 @@ def export_players(
     }
 
 
-def load_labels(export_dir: str | Path) -> list[dict]:
+def load_labels_state(export_dir: str | Path) -> tuple[list[dict], bool]:
+    """读取并规范化 labels.json，返回 (记录, 是否需要写回)。"""
     path = Path(export_dir) / LABELS_NAME
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return [], False
     if not isinstance(data, list):
-        return []
-    return [item for item in data if isinstance(item, dict) and item.get("file")]
+        return [], False
+    records = [item for item in data if isinstance(item, dict) and item.get("file")]
+    normalized = normalize_label_records(records)
+    return normalized, normalized != data
+
+
+def load_labels(export_dir: str | Path) -> list[dict]:
+    return load_labels_state(export_dir)[0]
 
 
 def save_labels(export_dir: str | Path, labels: list[dict]) -> Path:
     export_dir = Path(export_dir)
     path = export_dir / LABELS_NAME
     temp = export_dir / f"{LABELS_NAME}.tmp"
+    normalized = normalize_label_records(labels)
     temp.write_text(
-        json.dumps(labels, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(normalized, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     temp.replace(path)
     return path
 
 
+def _locate_image(export_dir: Path, filename: str) -> Path | None:
+    direct = export_dir / filename
+    if direct.is_file():
+        return direct
+    for name in (*ACTIONS, TODO_DIR):
+        candidate = export_dir / name / filename
+        if candidate.is_file():
+            return candidate
+    duplicates = export_dir / DUPLICATES_DIR
+    try:
+        for candidate in duplicates.rglob(filename):
+            if candidate.is_file():
+                return candidate
+    except OSError:
+        pass
+    return None
+
+
+def _image_source_path(
+    export_dir: Path,
+    filename: str,
+    source_dir: str | Path | None,
+) -> Path:
+    if source_dir is None or str(source_dir) == "":
+        found = _locate_image(export_dir, filename)
+        return found if found is not None else export_dir / filename
+    base = Path(source_dir)
+    if not base.is_absolute():
+        base = export_dir / base
+    return base / filename
+
+
 def move_label(
     export_dir: str | Path,
     record: dict,
     action: str,
-    clear_conf: bool = True,
+    clear_conf: bool | None = None,
+    *,
+    source_dir: str | Path | None = None,
 ) -> dict:
-    """把一张图片移动到动作文件夹，并同步更新 labels 记录。"""
+    """把图片移到动作文件夹；file 仍只记文件名，预测结果 action/action_conf 原样保留。
+
+    clear_conf 仅为兼容旧调用保留，不再清空预测可信度。
+    """
+    _ = clear_conf
     export_dir = Path(export_dir)
-    source = export_dir / str(record.get("file") or "")
+    filename = label_filename(record.get("file"))
+    source = _image_source_path(export_dir, filename, source_dir)
     if not source.is_file():
         raise FileNotFoundError(f"图片不存在：{source}")
     target_dir = export_dir / _safe_dir_name(action)
     target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / source.name
+    target = target_dir / filename
     index = 2
     while target.exists():
         target = target_dir / f"{source.stem}_{index}{source.suffix}"
         index += 1
     source.replace(target)
-    record["file"] = target.relative_to(export_dir).as_posix()
-    record["action"] = action
-    if clear_conf:
-        record["action_conf"] = None
+    record["file"] = target.name
     return record
 
 
-def delete_label(export_dir: str | Path, record: dict) -> None:
+def delete_label(
+    export_dir: str | Path,
+    record: dict,
+    *,
+    source_dir: str | Path | None = None,
+) -> None:
     """永久删除一张导出图片。"""
-    path = Path(export_dir) / str(record.get("file") or "")
+    export_dir = Path(export_dir)
+    filename = label_filename(record.get("file"))
+    path = _image_source_path(export_dir, filename, source_dir)
     try:
         path.unlink()
     except FileNotFoundError:

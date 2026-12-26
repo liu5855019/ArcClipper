@@ -1,7 +1,8 @@
 # codes/ui/dialogs/players_editor.py
 # 数据集裁剪图编辑入口：待确认图片逐张归类（PlayersEditorDialog）与按分类浏览编辑
 # （DatasetActionBrowserDialog）。公共界面在 dataset_image_dialog.py，数据准备在
-# codes/pipeline/dataset_records.py；labels.json 只用于辅助显示分类和置信度。
+# codes/pipeline/dataset_records.py；labels.json 按文件名保存预测结果，所在分类由
+# 文件实际所在文件夹决定。
 
 from __future__ import annotations
 
@@ -13,10 +14,14 @@ from PySide6.QtWidgets import QLabel, QMessageBox
 
 from codes.pipeline.dataset_records import (
     ensure_action_folders,
-    load_action_records,
+    load_action_records_state,
     load_root_records,
 )
-from codes.pipeline.export_dataset import ACTION_ZH, TODO_DIR, action_label
+from codes.pipeline.export_dataset import (
+    TODO_DIR,
+    action_label,
+    has_prediction,
+)
 from codes.ui.core.common import _make_selectable
 from codes.ui.dialogs.dataset_image_dialog import DatasetImageEditorDialog
 
@@ -30,8 +35,12 @@ class DatasetActionBrowserDialog(DatasetImageEditorDialog):
         super().__init__(export_dir, parent)
 
     def _load_records(self) -> None:
-        self._labels, self._pending = load_action_records(self._export_dir, self._action)
-        self._dirty = False
+        self._labels, self._pending, self._dirty = load_action_records_state(
+            self._export_dir, self._action
+        )
+
+    def _source_folder(self) -> Path:
+        return self._folder
 
     def _window_title(self) -> str:
         return f"浏览数据集 - {self._export_dir.parent.name} / {action_label(self._action)}"
@@ -51,18 +60,16 @@ class DatasetActionBrowserDialog(DatasetImageEditorDialog):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._folder)))
 
     def _class_text(self, record: dict | None) -> str:
-        current = f"当前分类：{action_label(self._action)}"
-        if self._action != TODO_DIR:
-            return current
-        predicted = record.get("action") if record else None
-        if predicted and predicted != TODO_DIR:
-            return f"{current}\n预测：{action_label(str(predicted))}"
+        current = f"所在分类：{action_label(self._action)}"
+        if has_prediction(record):
+            predicted = str(record.get("action"))
+            return f"{current}\n预测：{action_label(predicted)}"
         return f"{current}\n预测：—"
 
     def _highlight_action(self, record: dict):
-        if self._action == TODO_DIR:
-            return record.get("action")
-        return self._action
+        if self._action != TODO_DIR:
+            return self._action
+        return record.get("action") if has_prediction(record) else None
 
     def _empty_file_text(self) -> str:
         if self._action == TODO_DIR:
@@ -71,9 +78,6 @@ class DatasetActionBrowserDialog(DatasetImageEditorDialog):
 
     def _can_apply(self, action: str) -> bool:
         return action != self._action
-
-    def _clear_conf(self, record: dict, action: str) -> bool:
-        return True
 
 
 class PlayersEditorDialog(DatasetImageEditorDialog):
@@ -101,12 +105,11 @@ class PlayersEditorDialog(DatasetImageEditorDialog):
 
     def _class_text(self, record: dict | None) -> str:
         if record is None:
-            return "当前分类：无"
-        action = record.get("action")
-        if action:
-            zh = ACTION_ZH.get(str(action), str(action))
-            return f"当前分类：{zh}（{action}）"
-        return "当前分类：未分类"
+            return "所在分类：无"
+        current = "所在分类：未分类"
+        if has_prediction(record):
+            return f"{current}\n预测：{action_label(str(record.get('action')))}"
+        return f"{current}\n预测：—"
 
     def _empty_file_text(self) -> str:
         return "没有待编辑的图片"
