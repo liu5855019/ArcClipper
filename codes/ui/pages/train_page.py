@@ -3,9 +3,11 @@
 # 每套页面内部保留两个标签页：
 # 1) 训练数据集：乒乓球只扫描 {输出目录}/tt_datasets/*_dataset，
 #    羽毛球只扫描 {输出目录}/dmt_datasets/*_dataset，指定哪些视频作为验证集，
-#    一次性生成对应项目持久化的 {输出目录}/training_data/<sport>；
+#    一次性生成对应项目持久化的 {输出目录}/training/<sport>/dataset；
 #    生成后编辑器隐藏，只展示只读摘要；
 # 2) 训练参数与日志：设置训练参数、启动/取消训练、查看结果和详细日志。
+# 每个项目统一在 {输出目录}/training/<sport>/ 下：dataset/、prepare/<时间>/、<训练时间>/；
+# 旧版 training_data / training_prepare / training 根目录数据会复制到乒乓球目录；
 # 两个项目的数据集、参数、日志、训练结果互相独立，同一时间只允许一套训练运行；
 # 训练保留 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳），
 # 不会自动替换 models/tt_action.pt 或 models/badminton_action.pt。
@@ -46,8 +48,6 @@ from PySide6.QtWidgets import (
 from codes.pipeline import task as task_store
 from codes.pipeline.export_dataset import (
     ACTION_ZH,
-    ACTIONS,
-    RECOMMENDED_RATIOS,
     dataset_root,
 )
 from codes.pipeline.paths import (
@@ -75,7 +75,9 @@ from codes.pipeline.train_action import (
     DEFAULT_WORKERS,
     MAX_AUGMENT_PER_IMAGE,
     MAX_REDUCE_RATIO,
+    actions_for_sport,
     delete_prepared_dataset,
+    ensure_training_layout,
     fmt_percent,
     load_prepared_dataset,
     new_prepare_dir,
@@ -83,6 +85,7 @@ from codes.pipeline.train_action import (
     plan_problem,
     plan_split,
     prepared_dataset_dir,
+    recommended_ratios_for_sport,
     scan_datasets,
 )
 from codes.ui.core.common import STATUS_COLORS, _fmt_duration, _page_header
@@ -113,11 +116,13 @@ def _ratio_label_style(ratio: float, recommended: float) -> str:
     )
 
 
-def _format_counts(counts: dict | None) -> str:
+def _format_counts(
+    counts: dict | None, sport: str = SPORT_TABLE_TENNIS
+) -> str:
     counts = counts or {}
     total = sum(int(value or 0) for value in counts.values())
     parts = []
-    for action in ACTIONS:
+    for action in actions_for_sport(sport):
         count = int(counts.get(action) or 0)
         if count > 0:
             percent = f"{count * 100.0 / total:.1f}%" if total > 0 else "0.0%"
@@ -156,6 +161,12 @@ class TrainSportPanel(QWidget):
     # ------------------------------------------------------------------
     def _out_root(self) -> str:
         return self.owner._out_root()
+
+    def _actions(self) -> tuple[str, ...]:
+        return actions_for_sport(self.sport)
+
+    def _recommended_ratios(self) -> dict[str, float]:
+        return recommended_ratios_for_sport(self.sport)
 
     @property
     def worker(self):
@@ -379,7 +390,9 @@ class TrainSportPanel(QWidget):
         self.train_augment_after_labels: dict[str, QLabel] = {}
         self.train_augment_percent_labels: dict[str, QLabel] = {}
         self.train_augment_spinboxes: dict[str, QDoubleSpinBox] = {}
-        for row, action in enumerate(ACTIONS, start=2):
+        actions = self._actions()
+        recommended_ratios = self._recommended_ratios()
+        for row, action in enumerate(actions, start=2):
             name = QLabel(ACTION_ZH.get(action, action))
             name.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse
@@ -428,7 +441,7 @@ class TrainSportPanel(QWidget):
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
             recommended = QLabel(
-                fmt_percent(RECOMMENDED_RATIOS.get(action, 0.0))
+                fmt_percent(recommended_ratios.get(action, 0.0))
             )
             recommended.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse
@@ -456,7 +469,7 @@ class TrainSportPanel(QWidget):
         self.train_augment_reset_btn.clicked.connect(self._reset_augment_ratios)
         grid.addWidget(
             self.train_augment_reset_btn,
-            len(ACTIONS) + 1,
+            len(actions) + 1,
             len(headers),
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
         )
@@ -767,7 +780,7 @@ class TrainSportPanel(QWidget):
                     float(self._augment_ratios_custom.get(action, 0.0)),
                 ),
             )
-            for action in ACTIONS
+            for action in self._actions()
         }
 
     def _on_augment_ratio_changed(self, _value: float) -> None:
@@ -777,7 +790,7 @@ class TrainSportPanel(QWidget):
             return
         self._augment_ratios_custom = {
             action: self.train_augment_spinboxes[action].value() / 100.0
-            for action in ACTIONS
+            for action in self._actions()
         }
         self._update_train_preview()
 
@@ -790,10 +803,12 @@ class TrainSportPanel(QWidget):
     def _sync_augment_controls(self, augment: dict | None) -> None:
         if not hasattr(self, "train_augment_spinboxes"):
             return
+        actions = self._actions()
+        recommended_ratios = self._recommended_ratios()
         self._augment_updating = True
         try:
             if not isinstance(augment, dict):
-                for action in ACTIONS:
+                for action in actions:
                     self.train_augment_current_labels[action].setText("-")
                     self.train_augment_after_labels[action].setText("-")
                     self.train_augment_after_labels[action].setStyleSheet(
@@ -811,10 +826,10 @@ class TrainSportPanel(QWidget):
             before = augment.get("before") or {}
             after = augment.get("after") or {}
             total_after = sum(
-                max(0, int(after.get(action) or 0)) for action in ACTIONS
+                max(0, int(after.get(action) or 0)) for action in actions
             )
             editable = not self.is_training_running() and self._prepared_meta is None
-            for action in ACTIONS:
+            for action in actions:
                 count = int(before.get(action) or 0)
                 ratio = float(ratios.get(action) or 0.0)
                 after_count = int(after.get(action) or count)
@@ -844,7 +859,7 @@ class TrainSportPanel(QWidget):
                     percent_label.setStyleSheet(
                         _ratio_label_style(
                             after_count / total_after,
-                            float(RECOMMENDED_RATIOS.get(action, 0.0)),
+                            float(recommended_ratios.get(action, 0.0)),
                         )
                     )
                 else:
@@ -880,6 +895,10 @@ class TrainSportPanel(QWidget):
             return
         previous = self._selected_validation_paths()
         root = self._train_root_dir()
+        try:
+            ensure_training_layout(root)
+        except Exception:  # noqa: BLE001, S110 - 迁移失败不应阻止训练页显示
+            pass
         self.train_dir_label.setText(
             f"数据集目录：{dataset_root(root, self.sport)}（{sport_label(self.sport)}）"
         )
@@ -942,7 +961,7 @@ class TrainSportPanel(QWidget):
 
                 distribution = " · ".join(
                     f"{ACTION_ZH.get(action, action)} {int(counts.get(action) or 0)}"
-                    for action in ACTIONS
+                    for action in self._actions()
                     if int(counts.get(action) or 0) > 0
                 )
                 dist_item = QTableWidgetItem(distribution or "-")
@@ -1043,6 +1062,7 @@ class TrainSportPanel(QWidget):
                 usable,
                 validation_paths=self._selected_validation_paths(),
                 augment_ratios=self._augment_ratio_override(),
+                sport=self.sport,
             )
         except Exception as exc:  # noqa: BLE001 - 预览不应让界面崩掉
             self._train_plan = None
@@ -1080,7 +1100,7 @@ class TrainSportPanel(QWidget):
             f"共 {len(dataset_info)} 个数据集 · {total} 张"
             f"（训练 {train_total} / 验证 {val_total}）"
         )
-        lines.append(f"验证集：{_format_counts(val_counts)}")
+        lines.append(f"验证集：{_format_counts(val_counts, self.sport)}")
         for warning in plan.get("warnings") or []:
             lines.append(f"提示：{warning}")
         problem = plan_problem(plan)
@@ -1135,8 +1155,12 @@ class TrainSportPanel(QWidget):
             val_counts = meta.get("val") or {}
             train_total = sum(int(value or 0) for value in train_counts.values())
             val_total = sum(int(value or 0) for value in val_counts.values())
-            lines.append(f"训练集 {train_total} 张：{_format_counts(train_counts)}")
-            lines.append(f"验证集 {val_total} 张：{_format_counts(val_counts)}")
+            lines.append(
+                f"训练集 {train_total} 张：{_format_counts(train_counts, self.sport)}"
+            )
+            lines.append(
+                f"验证集 {val_total} 张：{_format_counts(val_counts, self.sport)}"
+            )
             if meta.get("warnings"):
                 lines.append("提示：" + "；".join(str(item) for item in meta["warnings"]))
             self.train_prepared_summary.setText("\n".join(lines))
@@ -1324,6 +1348,7 @@ class TrainSportPanel(QWidget):
             usable,
             validation_paths=self._selected_validation_paths(),
             augment_ratios=augment_ratios,
+            sport=self.sport,
         )
         problem = plan_problem(plan)
         if problem:

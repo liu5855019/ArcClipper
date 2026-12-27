@@ -1,12 +1,16 @@
 # codes/pipeline/train_action.py
 # 训练动作分类模型：
-# 1) 在训练页按运动项目把 {output}/tt_datasets/*_dataset（乒乓球）或
-#    {output}/dmt_datasets/*_dataset（羽毛球）整理为各自独立的持久化训练数据集
-#    {output}/training_data/<sport>/{train,val}/<action>/，并写入 meta.json；
+# 1) 在训练页按运动项目把 {output}/tt_datasets/*_dataset（乒乓球，5 类）或
+#    {output}/dmt_datasets/*_dataset（羽毛球，3 类）整理为各自独立的持久化训练数据集
+#    {output}/training/<sport>/dataset/{train,val}/<action>/，并写入 meta.json；
+#    羽毛球训练类别为 打球 / 站立 / 其他，读取旧目录时发球并入打球、准备打球并入站立；
 # 2) 训练时直接复用对应项目已整理的数据集，用 Ultralytics 微调分类模型；
 #    训练结果按项目保存在 {output}/training/<sport>/<时间>，
 #    保留 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳），
 #    不自动替换 models/tt_action.pt 或 models/badminton_action.pt。
+#    整理日志保存在 {output}/training/<sport>/prepare/<时间>；
+#    旧版 training_data、training_prepare、training 根目录数据会复制到
+#    training/table_tennis/{dataset,prepare,<时间>}，原目录保持不变。
 #
 # 用法:
 #   python -m codes.pipeline.train_action <job.json>
@@ -43,7 +47,14 @@ from .export_dataset import (
     dataset_root,
 )
 from .paths import default_train_base_model
-from .task import DEFAULT_SPORT, SPORTS, normalize_sport, sport_label
+from .task import (
+    DEFAULT_SPORT,
+    SPORT_BADMINTON,
+    SPORT_TABLE_TENNIS,
+    SPORTS,
+    normalize_sport,
+    sport_label,
+)
 from .worker import _Emitter, _Redirect, _WorkerHooks
 
 DEFAULT_EPOCHS = 120
@@ -63,8 +74,50 @@ DEFAULT_COS_LR = True
 OPTIMIZER = "AdamW"
 MIN_TOTAL_IMAGES = 4
 MIN_CLASS_IMAGES = 2
-# 旧数据集目录里可能仍保留 pick_ball；训练时按 standup 读取和统计，不改动源目录。
+# 各运动项目的训练类别集合与推荐比例（互相独立，不混用）：
+# - 乒乓球保持 5 类（发球、打球、准备打球、站立、其他）；
+# - 羽毛球训练只使用 3 类：打球、站立、其他，推荐占比 34% / 33% / 33%。
+SPORT_ACTIONS: dict[str, tuple[str, ...]] = {
+    SPORT_TABLE_TENNIS: tuple(ACTIONS),
+    SPORT_BADMINTON: ("play_ball", "standup", "other"),
+}
+SPORT_RECOMMENDED_RATIOS: dict[str, dict[str, float]] = {
+    SPORT_TABLE_TENNIS: dict(RECOMMENDED_RATIOS),
+    SPORT_BADMINTON: {
+        "play_ball": 0.34,
+        "standup": 0.33,
+        "other": 0.33,
+    },
+}
+# 旧数据集目录里可能仍保留额外类别文件夹；训练时按当前项目的正式类别读取和统计，
+# 不改动源目录。乒乓球旧 pick_ball 并入 standup；羽毛球把发球并入打球、
+# 准备打球并入站立（pick_ball 同样并入站立）。
 LEGACY_ACTION_DIRS = {"pick_ball": "standup"}
+SPORT_LEGACY_ACTION_DIRS: dict[str, dict[str, str]] = {
+    SPORT_TABLE_TENNIS: dict(LEGACY_ACTION_DIRS),
+    SPORT_BADMINTON: {
+        "pick_ball": "standup",
+        "fire_ball": "play_ball",
+        "pre_play_ball": "standup",
+    },
+}
+
+
+def actions_for_sport(sport: str = DEFAULT_SPORT) -> tuple[str, ...]:
+    """返回指定运动项目的训练类别顺序。"""
+    return SPORT_ACTIONS[normalize_sport(sport)]
+
+
+def recommended_ratios_for_sport(sport: str = DEFAULT_SPORT) -> dict[str, float]:
+    """返回指定运动项目的推荐类别占比。"""
+    return dict(SPORT_RECOMMENDED_RATIOS[normalize_sport(sport)])
+
+
+def legacy_action_dirs_for_sport(sport: str = DEFAULT_SPORT) -> dict[str, str]:
+    """返回训练读取时需要并入正式类别的旧目录映射。"""
+    return dict(SPORT_LEGACY_ACTION_DIRS[normalize_sport(sport)])
+
+
 # 分类数据增强预设：参考 run.py，使用 randaugment、受限缩放/旋转，关闭擦除和上下翻转。
 AUGMENT_PRESET = {
     "auto_augment": "randaugment",
@@ -81,13 +134,17 @@ AUGMENT_PRESET = {
     "hsv_v": 0.4,
 }
 
-# 持久化训练数据集：{output}/training_data/<sport>，按运动项目分开。
-PREPARED_DATASET_DIRNAME = "training_data"
+# 统一训练工作目录：{output}/training/<sport>/
+# - dataset/：持久化训练数据集（train/val/meta.json）；
+# - prepare/<时间戳>/：每次整理训练数据集的日志与 job；
+# - <时间戳>/：每次训练的运行输出。
+TRAIN_ROOT_DIRNAME = "training"
+PREPARED_DATASET_DIRNAME = "dataset"
+PREPARE_DIRNAME = "prepare"
 PREPARED_META_FILENAME = "meta.json"
-# 版本 4：训练数据集按运动项目分目录（旧版根目录 training_data 不再复用）。
-PREPARED_META_VERSION = 4
-PREPARE_JOB_DIRNAME = "training_prepare"
-TRAIN_RUN_DIRNAME = "training"
+# 版本 5：羽毛球训练类别合并为 3 类（发球→打球、准备打球→站立），
+# 旧版整理结果不再复用，需要重新生成训练数据集。
+PREPARED_META_VERSION = 5
 # 单一视频按类别划分、以及类别缺失补位时使用固定规则；界面不再暴露随机种子参数。
 SPLIT_SEED = 0
 TRAIN_SEED = 0
@@ -133,12 +190,15 @@ def _images_in(folder: Path) -> list[Path]:
         return []
 
 
-def _dataset_action_files(folder: Path) -> dict[str, list[Path]]:
-    """按动作收集数据集图片；旧 pick_ball 文件夹并入 standup。"""
-    files: dict[str, list[Path]] = {action: [] for action in ACTIONS}
-    for action in ACTIONS:
+def _dataset_action_files(
+    folder: Path, sport: str = DEFAULT_SPORT
+) -> dict[str, list[Path]]:
+    """按当前运动项目的正式训练类别收集数据集图片；旧/额外类别文件夹按映射并入。"""
+    actions = actions_for_sport(sport)
+    files: dict[str, list[Path]] = {action: [] for action in actions}
+    for action in actions:
         files[action].extend(_images_in(folder / action))
-    for legacy_name, action in LEGACY_ACTION_DIRS.items():
+    for legacy_name, action in legacy_action_dirs_for_sport(sport).items():
         if legacy_name in files or action not in files:
             continue
         files[action].extend(_images_in(folder / legacy_name))
@@ -147,14 +207,16 @@ def _dataset_action_files(folder: Path) -> dict[str, list[Path]]:
     return files
 
 
-def scan_dataset(folder: str | Path) -> dict:
-    """统计一个数据集目录；按 5 个动作文件夹统计，旧 pick_ball 并入 standup，
+def scan_dataset(folder: str | Path, sport: str = DEFAULT_SPORT) -> dict:
+    """统计一个数据集目录；按指定运动项目的训练类别统计（旧/额外类别目录并入），
     根目录/老旧 todo 记为未整理。"""
     folder = Path(folder)
-    files = _dataset_action_files(folder)
+    sport = normalize_sport(sport)
+    actions = actions_for_sport(sport)
+    files = _dataset_action_files(folder, sport)
     counts = {action: len(items) for action, items in files.items()}
     total = sum(counts.values())
-    classes = [action for action in ACTIONS if counts[action] > 0]
+    classes = [action for action in actions if counts[action] > 0]
 
     pending = 0
     try:
@@ -183,6 +245,8 @@ def scan_dataset(folder: str | Path) -> dict:
     return {
         "name": folder.name,
         "path": str(folder),
+        "sport": sport,
+        "actions": list(actions),
         "counts": counts,
         "files": files,
         "total": total,
@@ -201,25 +265,28 @@ def scan_datasets(
 
     sport 为 table_tennis 时只扫描 tt_datasets，为 badminton 时只扫描 dmt_datasets；
     sport 为 None 时扫描两个导出目录。旧版 datasets 不再参与训练扫描。
+    每个数据集按所属运动项目的训练类别统计。
     """
     root = Path(output_root)
     if sport is None:
-        export_roots = [dataset_root(root, item) for item in SPORTS]
+        export_roots = [(item, dataset_root(root, item)) for item in SPORTS]
     else:
-        export_roots = [dataset_root(root, normalize_sport(sport))]
-    folders: list[Path] = []
-    for export_root in export_roots:
+        item = normalize_sport(sport)
+        export_roots = [(item, dataset_root(root, item))]
+    folders: list[tuple[str, Path]] = []
+    for item, export_root in export_roots:
         if not export_root.is_dir():
             continue
         try:
             folders.extend(
-                path for path in export_root.iterdir()
+                (item, path)
+                for path in export_root.iterdir()
                 if path.is_dir() and path.name.endswith("_dataset")
             )
         except OSError:
             continue
-    folders.sort(key=lambda path: (path.name.lower(), str(path).lower()))
-    return [scan_dataset(folder) for folder in folders]
+    folders.sort(key=lambda pair: (pair[1].name.lower(), str(pair[1]).lower()))
+    return [scan_dataset(folder, item) for item, folder in folders]
 
 
 def _move_files(
@@ -262,30 +329,39 @@ def _clamp_augment_ratio(value: Any) -> float:
     )
 
 
-def parse_augment_ratios(raw: Any) -> dict[str, float] | None:
+def parse_augment_ratios(
+    raw: Any, sport: str = DEFAULT_SPORT
+) -> dict[str, float] | None:
     """解析整理 job 里的调整比例（-1~1，即 -100%~+100%）；None 表示使用推荐值。"""
     if raw is None or not isinstance(raw, dict):
         return None
-    return {action: _clamp_augment_ratio(raw.get(action, 0.0)) for action in ACTIONS}
+    return {
+        action: _clamp_augment_ratio(raw.get(action, 0.0))
+        for action in actions_for_sport(sport)
+    }
 
 
-def recommended_augment_ratios(train_counts: dict | None) -> dict[str, float]:
-    """按推荐类别占比与当前训练集数量，计算各类别还缺多少增量（最多 +100%）。"""
+def recommended_augment_ratios(
+    train_counts: dict | None, sport: str = DEFAULT_SPORT
+) -> dict[str, float]:
+    """按当前运动项目的推荐类别占比与训练集数量，计算各类别还缺多少增量（最多 +100%）。"""
+    actions = actions_for_sport(sport)
+    recommended = recommended_ratios_for_sport(sport)
     counts = {
         action: max(0, int((train_counts or {}).get(action) or 0))
-        for action in ACTIONS
+        for action in actions
     }
-    ratios = {action: 0.0 for action in ACTIONS}
+    ratios = {action: 0.0 for action in actions}
     play_total = counts.get(BASE_RATIO_CLASS, 0)
     if play_total <= 0:
         return ratios
-    target_ratio = float(RECOMMENDED_RATIOS[BASE_RATIO_CLASS])
+    target_ratio = float(recommended[BASE_RATIO_CLASS])
     target_total = round(play_total / target_ratio)
-    for action in ACTIONS:
+    for action in actions:
         current = counts[action]
         if current <= 0:
             continue
-        quota = max(1, round(target_total * float(RECOMMENDED_RATIOS[action])))
+        quota = max(1, round(target_total * float(recommended[action])))
         deficit = quota - current
         if deficit <= 0:
             continue
@@ -384,29 +460,31 @@ def _augment_assignments(
 def _apply_augment_plan(
     plan_datasets: dict[str, dict],
     augment_ratios: dict[str, float] | None,
+    sport: str = DEFAULT_SPORT,
 ) -> dict:
     """基于当前训练集规划数量调整：负比例先减少图片，正比例再生成属性增强副本。"""
+    actions = actions_for_sport(sport)
     before = {
         action: sum(
             len(entry["train"].get(action) or []) for entry in plan_datasets.values()
         )
-        for action in ACTIONS
+        for action in actions
     }
-    recommended = recommended_augment_ratios(before)
+    recommended = recommended_augment_ratios(before, sport)
     if augment_ratios is None:
         ratios = dict(recommended)
     else:
         ratios = {
             action: _clamp_augment_ratio(augment_ratios.get(action, 0.0))
-            for action in ACTIONS
+            for action in actions
         }
-    removed = {action: 0 for action in ACTIONS}
-    for action in ACTIONS:
+    removed = {action: 0 for action in actions}
+    for action in actions:
         ratio = ratios.get(action, 0.0)
         if ratio < 0 and before.get(action, 0) > 0:
             removed[action] = _reduce_training_files(plan_datasets, action, ratio)
-    added = {action: 0 for action in ACTIONS}
-    for action in ACTIONS:
+    added = {action: 0 for action in actions}
+    for action in actions:
         ratio = ratios.get(action, 0.0)
         if ratio <= 0 or before.get(action, 0) <= 0:
             continue
@@ -423,16 +501,16 @@ def _apply_augment_plan(
             - removed.get(action, 0)
             + added.get(action, 0),
         )
-        for action in ACTIONS
+        for action in actions
     }
     custom = any(
         abs(ratios.get(action, 0.0) - recommended.get(action, 0.0)) > 1e-9
-        for action in ACTIONS
+        for action in actions
     )
     return {
         "enabled": any(
             added.get(action, 0) > 0 or removed.get(action, 0) > 0
-            for action in ACTIONS
+            for action in actions
         ),
         "max_per_image": MAX_AUGMENT_PER_IMAGE,
         "max_reduce_ratio": MAX_REDUCE_RATIO,
@@ -458,7 +536,7 @@ def fmt_percent(ratio: Any) -> str:
     return f"{text or '0'}%"
 
 
-def augment_lines(augment: dict | None) -> list[str]:
+def augment_lines(augment: dict | None, sport: str = DEFAULT_SPORT) -> list[str]:
     """把训练集数量调整结果整理成中文摘要行。"""
     if not isinstance(augment, dict):
         return []
@@ -469,7 +547,7 @@ def augment_lines(augment: dict | None) -> list[str]:
     after = augment.get("after") or {}
     max_per_image = int(augment.get("max_per_image") or MAX_AUGMENT_PER_IMAGE)
     parts: list[str] = []
-    for action in ACTIONS:
+    for action in actions_for_sport(sport):
         ratio = float(ratios.get(action) or 0.0)
         if abs(ratio) <= 1e-9:
             continue
@@ -493,11 +571,23 @@ def augment_lines(augment: dict | None) -> list[str]:
     ]
 
 
+def _infer_sport(datasets: list[dict], sport: str | None = None) -> str:
+    """确定数据集计划使用的运动项目；优先用显式参数，其次取数据集自身的 sport。"""
+    if sport:
+        return normalize_sport(sport)
+    for dataset in datasets or []:
+        value = dataset.get("sport")
+        if value:
+            return normalize_sport(value)
+    return DEFAULT_SPORT
+
+
 def plan_split(
     datasets: list[dict],
     validation_paths: list[str] | tuple[str, ...] | set[str] = (),
     *,
     augment_ratios: dict[str, float] | None = None,
+    sport: str | None = None,
 ) -> dict:
     """按用户指定的验证视频生成训练/验证数据集计划，不修改源数据集。
 
@@ -505,9 +595,12 @@ def plan_split(
       某些类别只在验证视频或训练视频里出现时，再按类别补足并写入 warnings；
     - 只有一个可用数据集：无法按视频留出验证集，退化为按类别自动划分（固定规则）；
     - augment_ratios 为训练集各类别的数量调整比例（-1~1）：正数生成属性增强
-      副本（每张最多 +2），负数减少该类别训练图片（至少保留 1 张）；
-      None 表示按推荐配额自动计算；调整后的数量计入 counts["train"]。
+      副本（每张最多 +1），负数减少该类别训练图片（至少保留 1 张）；
+      None 表示按该运动项目的推荐配额自动计算；调整后的数量计入 counts["train"]。
+    - sport 指定运动项目（决定使用 3 类还是 5 类）；省略时从数据集的 sport 字段推断。
     """
+    sport = _infer_sport(datasets, sport)
+    actions = actions_for_sport(sport)
     usable = [
         dataset
         for dataset in datasets
@@ -531,13 +624,13 @@ def plan_split(
             "role": "train",
             "train": {
                 action: list((dataset.get("files") or {}).get(action) or [])
-                for action in ACTIONS
+                for action in actions
             },
-            "val": {action: [] for action in ACTIONS},
+            "val": {action: [] for action in actions},
             "source_total": int(dataset.get("total") or 0),
             "source_counts": {
                 action: int((dataset.get("counts") or {}).get(action) or 0)
-                for action in ACTIONS
+                for action in actions
             },
             "source_pending": int(dataset.get("pending") or 0),
         }
@@ -545,13 +638,15 @@ def plan_split(
     warnings: list[str] = []
     if not plan_datasets:
         return {
+            "sport": sport,
+            "actions": list(actions),
             "mode": "video",
             "validation_videos": [],
             "datasets": {},
             "dataset_info": [],
             "counts": {
-                "train": {action: 0 for action in ACTIONS},
-                "val": {action: 0 for action in ACTIONS},
+                "train": {action: 0 for action in actions},
+                "val": {action: 0 for action in actions},
             },
             "augment": None,
             "warnings": ["没有可用的数据集"],
@@ -565,7 +660,7 @@ def plan_split(
         warnings.append(
             "只有 1 个可训练数据集，无法按视频留出验证集，已按类别自动划分验证集"
         )
-        for index, action in enumerate(ACTIONS):
+        for index, action in enumerate(actions):
             files = entry["train"][action]
             if not files:
                 continue
@@ -585,7 +680,7 @@ def plan_split(
             if _path_key(path) in validation_keys:
                 entry["role"] = "val"
                 validation_videos.append(path)
-                for action in ACTIONS:
+                for action in actions:
                     entry["val"][action] = entry["train"][action]
                     entry["train"][action] = []
 
@@ -598,10 +693,10 @@ def plan_split(
                     for entry in plan_datasets.values()
                     for split in ("train", "val")
                 )
-                for action in ACTIONS
+                for action in actions
             }
             # 按视频划分后，个别类别可能只出现在训练视频或验证视频里：按类别补足。
-            for index, action in enumerate(ACTIONS):
+            for index, action in enumerate(actions):
                 total_action = action_totals[action]
                 if total_action <= 0:
                     continue
@@ -646,15 +741,15 @@ def plan_split(
                         )
 
     counts = {
-        "train": {action: 0 for action in ACTIONS},
-        "val": {action: 0 for action in ACTIONS},
+        "train": {action: 0 for action in actions},
+        "val": {action: 0 for action in actions},
     }
     for entry in plan_datasets.values():
         for split in ("train", "val"):
-            for action in ACTIONS:
+            for action in actions:
                 counts[split][action] += len(entry[split][action])
 
-    augment = _apply_augment_plan(plan_datasets, augment_ratios)
+    augment = _apply_augment_plan(plan_datasets, augment_ratios, sport)
     counts["train"] = dict(augment["after"])
 
     dataset_info = []
@@ -669,6 +764,8 @@ def plan_split(
         })
 
     result = {
+        "sport": sport,
+        "actions": list(actions),
         "mode": mode,
         "validation_videos": validation_videos,
         "datasets": plan_datasets,
@@ -693,30 +790,38 @@ def _new_timestamp_dir(base: Path) -> Path:
     return candidate
 
 
+def training_sport_dir(
+    output_root: str | Path,
+    sport: str = DEFAULT_SPORT,
+) -> Path:
+    """单个运动项目的训练工作目录：{output}/training/<sport>。"""
+    return Path(output_root) / TRAIN_ROOT_DIRNAME / normalize_sport(sport)
+
+
 def new_run_dir(output_root: str | Path, sport: str = DEFAULT_SPORT) -> Path:
     """每次训练一个独立目录：{output}/training/<sport>/YYYYMMDD_HHMMSS[_2]。"""
-    return _new_timestamp_dir(
-        Path(output_root) / TRAIN_RUN_DIRNAME / normalize_sport(sport)
-    )
+    return _new_timestamp_dir(training_sport_dir(output_root, sport))
+
+
+def training_prepare_dir(
+    output_root: str | Path,
+    sport: str = DEFAULT_SPORT,
+) -> Path:
+    """整理日志根目录：{output}/training/<sport>/prepare。"""
+    return training_sport_dir(output_root, sport) / PREPARE_DIRNAME
 
 
 def new_prepare_dir(output_root: str | Path, sport: str = DEFAULT_SPORT) -> Path:
-    """整理日志目录：{output}/training_prepare/<sport>/YYYYMMDD_HHMMSS[_2]。"""
-    return _new_timestamp_dir(
-        Path(output_root) / PREPARE_JOB_DIRNAME / normalize_sport(sport)
-    )
+    """整理日志目录：{output}/training/<sport>/prepare/YYYYMMDD_HHMMSS[_2]。"""
+    return _new_timestamp_dir(training_prepare_dir(output_root, sport))
 
 
 def prepared_dataset_dir(
     output_root: str | Path,
     sport: str = DEFAULT_SPORT,
 ) -> Path:
-    """持久化训练数据集目录：{output}/training_data/<sport>。"""
-    return (
-        Path(output_root)
-        / PREPARED_DATASET_DIRNAME
-        / normalize_sport(sport)
-    )
+    """持久化训练数据集目录：{output}/training/<sport>/dataset。"""
+    return training_sport_dir(output_root, sport) / PREPARED_DATASET_DIRNAME
 
 
 def _next_target(target_dir: Path, filename: str) -> Path:
@@ -806,10 +911,12 @@ def materialize_dataset(
         shutil.rmtree(dataset_dir)
     dataset_dir.mkdir(parents=True, exist_ok=True)
 
+    sport = normalize_sport(plan.get("sport") or DEFAULT_SPORT)
+    actions = actions_for_sport(sport)
     augment = plan.get("augment") or {}
     augment_ratios = augment.get("ratios") or {}
     augment_jobs: list[tuple[str, str, str, int]] = []
-    for action in ACTIONS:
+    for action in actions:
         ratio = float(augment_ratios.get(action) or 0.0)
         if ratio <= 0:
             continue
@@ -821,7 +928,7 @@ def materialize_dataset(
         len(entry[split][action])
         for entry in plan.get("datasets", {}).values()
         for split in ("train", "val")
-        for action in ACTIONS
+        for action in actions
     )
     augment_total = sum(copies for _action, _source, _prefix, copies in augment_jobs)
     removed_total = sum(
@@ -836,15 +943,15 @@ def materialize_dataset(
     augmented = 0
     augment_failed = 0
     actual = {
-        "train": {action: 0 for action in ACTIONS},
-        "val": {action: 0 for action in ACTIONS},
+        "train": {action: 0 for action in actions},
+        "val": {action: 0 for action in actions},
     }
 
     for entry in plan["datasets"].values():
         prefix = _safe_name(entry["name"].removesuffix("_dataset"))
         for split in ("train", "val"):
-            for action in ACTIONS:
-                files = entry[split][action]
+            for action in actions:
+                files = entry[split].get(action) or []
                 if not files:
                     continue
                 target_dir = dataset_dir / split / action
@@ -934,15 +1041,20 @@ def _write_json(path: Path, payload: dict) -> None:
     )
 
 
-def counts_problem(train_counts: dict | None, val_counts: dict | None) -> str | None:
+def counts_problem(
+    train_counts: dict | None,
+    val_counts: dict | None,
+    sport: str = DEFAULT_SPORT,
+) -> str | None:
     """检查训练/验证图片数能否训练；没问题返回 None，否则返回中文原因。"""
     train_counts = train_counts or {}
     val_counts = val_counts or {}
+    actions = actions_for_sport(sport)
     train_classes = [
-        action for action in ACTIONS if int(train_counts.get(action, 0) or 0) > 0
+        action for action in actions if int(train_counts.get(action, 0) or 0) > 0
     ]
-    train_total = sum(int(value or 0) for value in train_counts.values())
-    val_total = sum(int(value or 0) for value in val_counts.values())
+    train_total = sum(int(train_counts.get(action, 0) or 0) for action in actions)
+    val_total = sum(int(val_counts.get(action, 0) or 0) for action in actions)
     if len(train_classes) < 2 or train_total < MIN_TOTAL_IMAGES:
         return f"训练集至少需要 2 个类别、{MIN_TOTAL_IMAGES} 张图片"
     if val_total <= 0:
@@ -970,7 +1082,9 @@ def plan_problem(plan: dict | None) -> str | None:
         if not has_train:
             return "至少保留一个训练视频"
     counts = plan.get("counts") or {}
-    return counts_problem(counts.get("train"), counts.get("val"))
+    return counts_problem(
+        counts.get("train"), counts.get("val"), plan.get("sport") or DEFAULT_SPORT
+    )
 
 
 def _validate_plan(plan: dict) -> None:
@@ -1009,6 +1123,7 @@ def build_prepared_dataset(
         usable,
         validation_paths=validation_paths,
         augment_ratios=augment_ratios,
+        sport=sport,
     )
     _validate_plan(plan)
 
@@ -1020,12 +1135,13 @@ def build_prepared_dataset(
     )
     try:
         _, stats = materialize_dataset(plan, tmp_dir, progress=progress)
-        problem = counts_problem(stats["train"], stats["val"])
+        problem = counts_problem(stats["train"], stats["val"], sport)
         if problem:
             raise RuntimeError(f"整理后的数据集无法训练：{problem}")
         meta = {
             "version": PREPARED_META_VERSION,
             "sport": sport,
+            "actions": list(actions_for_sport(sport)),
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "output_root": str(root),
             "dataset_dir": str(final_dir),
@@ -1073,7 +1189,10 @@ def build_prepared_dataset(
         raise
 
 
-def _load_prepared_meta(dataset_dir: str | Path) -> dict | None:
+def _load_prepared_meta(
+    dataset_dir: str | Path,
+    sport: str | None = None,
+) -> dict | None:
     dataset_dir = Path(dataset_dir)
     if not dataset_dir.is_dir():
         return None
@@ -1096,12 +1215,15 @@ def _load_prepared_meta(dataset_dir: str | Path) -> dict | None:
         return None
     if not isinstance(meta.get("train"), dict) or not isinstance(meta.get("val"), dict):
         return None
+    meta_sport = normalize_sport(meta.get("sport") or DEFAULT_SPORT)
+    if sport is not None and normalize_sport(sport) != meta_sport:
+        return None
     if sum(int(value or 0) for value in meta["train"].values()) <= 0:
         return None
     if sum(int(value or 0) for value in meta["val"].values()) <= 0:
         return None
-    # 防止混入旧类别目录/统计（例如旧版 train/pick_ball）。
-    allowed = set(ACTIONS)
+    # 防止混入旧类别目录/统计（例如旧版 train/pick_ball 或羽毛球 5 类残留）。
+    allowed = set(actions_for_sport(meta_sport))
     for split in ("train", "val"):
         if any(str(action) not in allowed for action in meta[split]):
             return None
@@ -1114,6 +1236,8 @@ def _load_prepared_meta(dataset_dir: str | Path) -> dict | None:
         if any(name not in allowed for name in classes):
             return None
     meta = dict(meta)
+    meta["sport"] = meta_sport
+    meta["actions"] = list(actions_for_sport(meta_sport))
     meta["dataset_dir"] = str(dataset_dir)
     meta["datasets"] = list(meta.get("datasets") or [])
     meta["validation_videos"] = list(meta.get("validation_videos") or [])
@@ -1127,7 +1251,8 @@ def load_prepared_dataset(
 ) -> dict | None:
     """读取指定运动项目已整理的持久化训练数据集信息；不存在/不完整返回 None。"""
     return _load_prepared_meta(
-        prepared_dataset_dir(_resolved_path(output_root), sport)
+        prepared_dataset_dir(_resolved_path(output_root), sport),
+        sport,
     )
 
 
@@ -1146,11 +1271,204 @@ def delete_prepared_dataset(
     return True
 
 
-def _counts_text(counts: dict | None) -> str:
+# ======================================================================
+# 旧版训练目录迁移（复制到新结构，不修改旧目录）
+# ======================================================================
+_LEGACY_RUN_DIR_RE = re.compile(r"^\d{8}_\d{6}(?:_\d+)?$")
+
+
+def _copy_tree_if_absent(
+    source: Path,
+    target: Path,
+    *,
+    ignore_caches: bool = False,
+) -> bool:
+    """复制目录到不存在的新位置；先写到临时目录再改名，避免半成品。"""
+    if not source.is_dir() or target.exists():
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_target = target.parent / f".{target.name}.copying-{os.getpid()}-{time.time_ns()}"
+    ignore = (
+        shutil.ignore_patterns("*.cache", ".building-*", ".old-*")
+        if ignore_caches
+        else None
+    )
+    try:
+        shutil.copytree(source, tmp_target, ignore=ignore)
+        tmp_target.rename(target)
+        return True
+    except BaseException:
+        shutil.rmtree(tmp_target, ignore_errors=True)
+        raise
+
+
+def _normalize_migrated_dataset_meta(dataset_dir: Path, sport: str) -> None:
+    """把复制过来的旧版有效整理结果 meta 升级到当前版本。
+
+    乒乓球旧版 v3/v4 仍为 5 类，可直接升级；羽毛球只接受当前 v5（3 类），
+    旧 v4 是合并前的 5 类结果，保持原样让界面提示重新整理，避免误用。
+    """
+    meta_path = dataset_dir / PREPARED_META_FILENAME
+    if not meta_path.is_file():
+        return
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(meta, dict):
+        return
+    sport = normalize_sport(sport)
+    try:
+        version = int(meta.get("version") or 0)
+    except (TypeError, ValueError):
+        return
+    if meta.get("sport") and normalize_sport(meta.get("sport")) != sport:
+        return
+    allowed = set(actions_for_sport(sport))
+    train = meta.get("train")
+    val = meta.get("val")
+    if not isinstance(train, dict) or not isinstance(val, dict):
+        return
+    if any(str(action) not in allowed for action in train):
+        return
+    if any(str(action) not in allowed for action in val):
+        return
+    for split in ("train", "val"):
+        try:
+            classes = {
+                path.name
+                for path in (dataset_dir / split).iterdir()
+                if path.is_dir()
+            }
+        except OSError:
+            return
+        if not classes or any(name not in allowed for name in classes):
+            return
+    if sport == SPORT_BADMINTON:
+        if version != PREPARED_META_VERSION:
+            return
+    elif version not in (PREPARED_META_VERSION, 3, 4):
+        return
+    meta["version"] = PREPARED_META_VERSION
+    meta["sport"] = sport
+    meta["actions"] = list(actions_for_sport(sport))
+    meta["dataset_dir"] = str(dataset_dir)
+    try:
+        _write_json(meta_path, meta)
+    except OSError:
+        pass
+
+
+def migrate_legacy_training_layout(output_root: str | Path) -> dict[str, list[str]]:
+    """把旧目录复制到 training/<sport>/{dataset,prepare,<时间>}，原目录保留。
+
+    兼容：
+    - 上一版两套目录：training_data/<sport>、training_prepare/<sport>/<时间>；
+    - 更早单项目根目录：training_data、training_prepare/<时间>、training/<时间>，
+      这些历史数据按乒乓球处理，复制到 training/table_tennis/ 下。
+    已存在的目标不会被覆盖；返回复制与失败记录。
+    """
+    root = _resolved_path(output_root)
+    copied: list[str] = []
+    errors: list[str] = []
+
+    def migrate_dataset(source: Path, sport: str) -> None:
+        target = prepared_dataset_dir(root, sport)
+        if not source.is_dir() or target.exists():
+            return
+        if not (source / "train").is_dir() or not (source / "val").is_dir():
+            return
+        try:
+            if _copy_tree_if_absent(source, target, ignore_caches=True):
+                _normalize_migrated_dataset_meta(target, sport)
+                copied.append(f"{source} -> {target}")
+        except OSError as exc:
+            errors.append(f"{source}: {exc}")
+
+    def migrate_prepare(source: Path, sport: str) -> None:
+        if not source.is_dir() or not _LEGACY_RUN_DIR_RE.match(source.name):
+            return
+        target = training_prepare_dir(root, sport) / source.name
+        if target.exists():
+            return
+        try:
+            if _copy_tree_if_absent(source, target):
+                copied.append(f"{source} -> {target}")
+        except OSError as exc:
+            errors.append(f"{source}: {exc}")
+
+    def migrate_run(source: Path, sport: str) -> None:
+        if not source.is_dir() or not _LEGACY_RUN_DIR_RE.match(source.name):
+            return
+        target = training_sport_dir(root, sport) / source.name
+        if target.exists():
+            return
+        try:
+            if _copy_tree_if_absent(source, target):
+                copied.append(f"{source} -> {target}")
+        except OSError as exc:
+            errors.append(f"{source}: {exc}")
+
+    # 上一版按运动项目分开的 training_data/<sport> 与 training_prepare/<sport>。
+    for sport in SPORTS:
+        migrate_dataset(root / "training_data" / sport, sport)
+        sport_prepare = root / "training_prepare" / sport
+        if sport_prepare.is_dir():
+            try:
+                children = sorted(sport_prepare.iterdir(), key=lambda p: p.name)
+            except OSError:
+                children = []
+            for child in children:
+                migrate_prepare(child, sport)
+
+    # 更早的单项目（乒乓球）根目录数据：按乒乓球复制。
+    migrate_dataset(root / "training_data", SPORT_TABLE_TENNIS)
+    legacy_prepare = root / "training_prepare"
+    if legacy_prepare.is_dir():
+        try:
+            children = sorted(legacy_prepare.iterdir(), key=lambda p: p.name)
+        except OSError:
+            children = []
+        for child in children:
+            if child.name in SPORTS:
+                continue
+            migrate_prepare(child, SPORT_TABLE_TENNIS)
+    legacy_training = root / TRAIN_ROOT_DIRNAME
+    if legacy_training.is_dir():
+        try:
+            children = sorted(legacy_training.iterdir(), key=lambda p: p.name)
+        except OSError:
+            children = []
+        for child in children:
+            if child.name in SPORTS:
+                continue
+            if child.name in {PREPARED_DATASET_DIRNAME, PREPARE_DIRNAME}:
+                continue
+            migrate_run(child, SPORT_TABLE_TENNIS)
+
+    return {"copied": copied, "errors": errors}
+
+
+_MIGRATED_TRAINING_ROOTS: set[str] = set()
+
+
+def ensure_training_layout(output_root: str | Path) -> dict[str, list[str]]:
+    """每个输出根目录只在当前进程里尝试迁移一次；有错误时下次可重试。"""
+    root = _resolved_path(output_root)
+    key = os.path.normcase(str(root))
+    if key in _MIGRATED_TRAINING_ROOTS:
+        return {"copied": [], "errors": []}
+    result = migrate_legacy_training_layout(root)
+    if not result["errors"]:
+        _MIGRATED_TRAINING_ROOTS.add(key)
+    return result
+
+
+def _counts_text(counts: dict | None, sport: str = DEFAULT_SPORT) -> str:
     counts = counts or {}
     total = sum(int(value or 0) for value in counts.values())
     parts = []
-    for action in ACTIONS:
+    for action in actions_for_sport(sport):
         count = int(counts.get(action, 0) or 0)
         if count > 0:
             percent = f"{count * 100.0 / total:.1f}%" if total > 0 else "0.0%"
@@ -1163,6 +1481,8 @@ def _log_plan(
     plan: dict,
     stats: dict | None = None,
 ) -> None:
+    sport = normalize_sport(plan.get("sport") or DEFAULT_SPORT)
+    actions = actions_for_sport(sport)
     emitter.log("参与训练的数据集：")
     for item in plan.get("dataset_info") or []:
         role = item.get("role")
@@ -1173,7 +1493,7 @@ def _log_plan(
         )
         detail = " ".join(
             f"{ACTION_ZH.get(action, action)}{item['counts'].get(action, 0)}"
-            for action in ACTIONS
+            for action in actions
             if item["counts"].get(action, 0) > 0
         )
         extra = f"，未整理 {item['pending']} 张" if item.get("pending") else ""
@@ -1190,9 +1510,13 @@ def _log_plan(
         emitter.log("划分方式：只有 1 个数据集，按类别自动划分验证集")
     train_counts = plan["counts"]["train"]
     val_counts = plan["counts"]["val"]
-    emitter.log(f"训练集 {sum(train_counts.values())} 张：{_counts_text(train_counts)}")
-    emitter.log(f"验证集 {sum(val_counts.values())} 张：{_counts_text(val_counts)}")
-    for line in augment_lines(plan.get("augment")):
+    emitter.log(
+        f"训练集 {sum(train_counts.values())} 张：{_counts_text(train_counts, sport)}"
+    )
+    emitter.log(
+        f"验证集 {sum(val_counts.values())} 张：{_counts_text(val_counts, sport)}"
+    )
+    for line in augment_lines(plan.get("augment"), sport):
         emitter.log(line)
     if stats is not None:
         emitter.log(
@@ -1212,6 +1536,7 @@ def _log_plan(
 
 
 def _log_prepared_info(emitter: _Emitter, meta: dict) -> None:
+    sport = normalize_sport(meta.get("sport") or DEFAULT_SPORT)
     emitter.log(
         f"使用已整理的训练数据集：{meta['dataset_dir']}"
         + (f"（整理时间 {meta['created_at']}）" if meta.get("created_at") else "")
@@ -1228,9 +1553,13 @@ def _log_prepared_info(emitter: _Emitter, meta: dict) -> None:
         emitter.log("训练视频：" + ("、".join(name for name in train_names if name) or "无"))
     else:
         emitter.log("划分方式：只有 1 个数据集，按类别自动划分验证集")
-    emitter.log(f"训练集 {sum(meta['train'].values())} 张：{_counts_text(meta['train'])}")
-    emitter.log(f"验证集 {sum(meta['val'].values())} 张：{_counts_text(meta['val'])}")
-    for line in augment_lines(meta.get("augment")):
+    emitter.log(
+        f"训练集 {sum(meta['train'].values())} 张：{_counts_text(meta['train'], sport)}"
+    )
+    emitter.log(
+        f"验证集 {sum(meta['val'].values())} 张：{_counts_text(meta['val'], sport)}"
+    )
+    for line in augment_lines(meta.get("augment"), sport):
         emitter.log(line)
     for warning in meta.get("warnings") or []:
         emitter.log(f"提示：{warning}", level="warning")
@@ -1877,11 +2206,12 @@ def prepare_main(job_path: str) -> int:
             raise RuntimeError("缺少输出目录 output_root。")
         output_root = _resolved_path(root_text)
         validation_videos = [str(path) for path in (job.get("validation_videos") or [])]
-        augment_ratios = parse_augment_ratios(job.get("augment_ratios"))
+        augment_ratios = parse_augment_ratios(job.get("augment_ratios"), sport)
         emitter.emit({
             "type": "run_start",
             "kind": "prepare",
             "sport": sport,
+            "actions": list(actions_for_sport(sport)),
             "output_root": str(output_root),
             "dataset_dir": str(prepared_dataset_dir(output_root, sport)),
             "validation_videos": validation_videos,
@@ -1902,6 +2232,7 @@ def prepare_main(job_path: str) -> int:
             usable,
             validation_paths=validation_videos,
             augment_ratios=augment_ratios,
+            sport=sport,
         )
         _validate_plan(plan)
         _log_plan(emitter, plan)
@@ -1985,28 +2316,31 @@ def main(job_path: str) -> int:
             raise RuntimeError(
                 f"训练数据集不存在：{dataset_dir}。请重新整理训练数据集。"
             )
-        meta = _load_prepared_meta(dataset_dir)
+        meta = _load_prepared_meta(dataset_dir, sport)
         if meta is None:
             raise RuntimeError(
                 f"训练数据集不完整或缺少 {PREPARED_META_FILENAME}：{dataset_dir}。"
                 "请重新整理训练数据集。"
             )
+        actions = actions_for_sport(sport)
         counts = {
             "train": {
                 action: int((meta.get("train") or {}).get(action, 0) or 0)
-                for action in ACTIONS
+                for action in actions
             },
             "val": {
                 action: int((meta.get("val") or {}).get(action, 0) or 0)
-                for action in ACTIONS
+                for action in actions
             },
         }
-        problem = counts_problem(counts["train"], counts["val"])
+        problem = counts_problem(counts["train"], counts["val"], sport)
         if problem:
             raise RuntimeError(
                 f"训练数据集不可用：{problem}。请重新整理训练数据集。"
             )
         plan = {
+            "sport": sport,
+            "actions": list(actions),
             "mode": meta.get("mode") or "video",
             "counts": counts,
             "dataset_info": meta.get("datasets") or [],
