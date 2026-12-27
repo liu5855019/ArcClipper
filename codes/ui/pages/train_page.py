@@ -1,11 +1,14 @@
 # codes/ui/pages/train_page.py
-# 训练页分两个标签页：
-# 1) 训练数据集：扫描 {输出目录}/tt_datasets/*_dataset、{输出目录}/dmt_datasets/*_dataset
-#    （兼容旧版 {输出目录}/datasets/*_dataset），指定哪些视频作为验证集，
-#    一次性生成持久化的 {输出目录}/training_data；生成后编辑器隐藏，只展示只读摘要；
+# 训练页按运动项目分成两套独立页面：「乒乓球训练」「羽毛球训练」。
+# 每套页面内部保留两个标签页：
+# 1) 训练数据集：乒乓球只扫描 {输出目录}/tt_datasets/*_dataset，
+#    羽毛球只扫描 {输出目录}/dmt_datasets/*_dataset，指定哪些视频作为验证集，
+#    一次性生成对应项目持久化的 {输出目录}/training_data/<sport>；
+#    生成后编辑器隐藏，只展示只读摘要；
 # 2) 训练参数与日志：设置训练参数、启动/取消训练、查看结果和详细日志。
+# 两个项目的数据集、参数、日志、训练结果互相独立，同一时间只允许一套训练运行；
 # 训练保留 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳），
-# 不会自动替换 models/player_action.pt。
+# 不会自动替换 models/tt_action.pt 或 models/badminton_action.pt。
 
 from __future__ import annotations
 
@@ -45,9 +48,20 @@ from codes.pipeline.export_dataset import (
     ACTION_ZH,
     ACTIONS,
     RECOMMENDED_RATIOS,
-    dataset_export_roots,
+    dataset_root,
 )
-from codes.pipeline.paths import default_train_base_model
+from codes.pipeline.paths import (
+    default_badminton_action_model,
+    default_train_base_model,
+    default_tt_action_model,
+)
+from codes.pipeline.task import (
+    SPORT_BADMINTON,
+    SPORT_TABLE_TENNIS,
+    SPORTS,
+    normalize_sport,
+    sport_label,
+)
 from codes.pipeline.train_action import (
     DEFAULT_ACCUMULATE,
     DEFAULT_BATCH,
@@ -111,14 +125,87 @@ def _format_counts(counts: dict | None) -> str:
     return " · ".join(parts) if parts else "无"
 
 
-class TrainPageMixin:
-    def _init_train_state(self) -> None:
-        """在主窗口搭建页面前创建训练进程和共享状态。"""
-        self.train_worker = PipelineProcess(self)
-        self.train_worker.event.connect(self._on_train_event)
-        self.train_worker.finished.connect(self._on_train_finished)
-        self.train_worker.started.connect(self._update_train_actions)
+_TRAIN_SPORT_TITLES = {
+    SPORT_TABLE_TENNIS: "乒乓球训练",
+    SPORT_BADMINTON: "羽毛球训练",
+}
 
+
+def _sport_action_model_text(sport: str) -> str:
+    """训练结果手动替换时对应的动作模型相对路径。"""
+    target = (
+        default_badminton_action_model()
+        if normalize_sport(sport) == SPORT_BADMINTON
+        else default_tt_action_model()
+    )
+    return f"models/{target.name}"
+
+
+class TrainSportPanel(QWidget):
+    """单个运动项目的训练页面：独立的数据集、参数、日志与结果。"""
+
+    def __init__(self, owner: TrainPageMixin, sport: str) -> None:
+        super().__init__(owner)
+        self.owner = owner
+        self.sport = normalize_sport(sport)
+        self._init_train_state()
+        self._build_ui()
+
+    # ------------------------------------------------------------------
+    # 与主窗口共享的接口
+    # ------------------------------------------------------------------
+    def _out_root(self) -> str:
+        return self.owner._out_root()
+
+    @property
+    def worker(self):
+        return self.owner.worker
+
+    @property
+    def train_worker(self):
+        return self.owner.train_worker
+
+    @property
+    def progress(self):
+        return self.owner.progress
+
+    @property
+    def _closing(self) -> bool:
+        return self.owner._closing
+
+    def _update_actions(self) -> None:
+        self.owner._update_actions()
+
+    def _update_train_actions(self) -> None:
+        self.owner._update_train_actions()
+
+    def _set_footer_status(self, text: str, color: str | None = None) -> None:
+        self.owner._set_footer_status(text, color)
+
+    def is_training_running(self) -> bool:
+        return self.owner.is_training_running()
+
+    def _is_active_job(self) -> bool:
+        return self.owner._train_active_panel is self
+
+    def refresh_datasets(self) -> None:
+        self._refresh_train_datasets()
+
+    def update_actions(self) -> None:
+        self._update_train_actions()
+
+    def handle_event(self, event: dict) -> None:
+        self._on_train_event(event)
+
+    def handle_finished(self, code: int) -> None:
+        self._refresh_train_log_view()
+        if self._train_job_kind == "prepare":
+            self._on_prepare_finished(code)
+        else:
+            self._on_training_finished(code)
+
+    def _init_train_state(self) -> None:
+        """单个运动项目训练页的界面状态；训练进程由主窗口共享。"""
         self._train_datasets: list[dict] = []
         self._train_plan: dict | None = None
         self._train_scan_error = ""
@@ -129,7 +216,6 @@ class TrainPageMixin:
         self._train_job_kind: str | None = None
         self._train_job_root: Path | None = None
         self._prepare_result: dict | None = None
-        self._train_active = False
         self._train_cancel_requested = False
         self._train_run_dir: Path | None = None
         self._train_log_path: Path | None = None
@@ -150,26 +236,15 @@ class TrainPageMixin:
     # ==================================================================
     # 页面
     # ==================================================================
-    def _build_train_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-
-        layout.addWidget(_page_header(
-            "训练",
-            "先在『训练数据集』页把 tt_datasets / dmt_datasets 下已整理的动作数据集整理一次并指定验证视频；"
-            "之后直接在『训练参数与日志』页训练。训练会保留 best.pt（Top-1 最佳）"
-            "与 best_macro_f1.pt（Macro-F1 最佳），不会自动替换 models/player_action.pt。",
-        ))
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(8)
 
         self.train_tabs = QTabWidget()
         self.train_tabs.addTab(self._build_train_dataset_tab(), "训练数据集")
         self.train_tabs.addTab(self._build_train_params_tab(), "训练参数与日志")
         layout.addWidget(self.train_tabs, 1)
-
-        self._refresh_train_datasets()
-        return page
 
     def _build_train_dataset_tab(self) -> QWidget:
         tab = QWidget()
@@ -593,8 +668,8 @@ class TrainPageMixin:
         )
         self.train_model_label.setToolTip(
             f"{default_train_base_model()}\n"
-            "固定使用 yolo26n-cls.pt 作为训练起点；训练结果只输出到训练目录，"
-            "不会覆盖 models/player_action.pt。"
+            "固定使用 yolo26n-cls.pt 作为训练起点；训练结果只输出到当前项目的训练目录，"
+            f"不会覆盖 {_sport_action_model_text(self.sport)}。"
         )
         grid.addWidget(self.train_model_label, 6, 1, 1, 3)
 
@@ -619,7 +694,7 @@ class TrainPageMixin:
         layout = QVBoxLayout(box)
         self.train_result_label = QLabel(
             "训练完成后在这里显示 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳）；"
-            "需要时手动复制到 models/player_action.pt。"
+            f"需要时手动复制到 {_sport_action_model_text(self.sport)}。"
         )
         self.train_result_label.setWordWrap(True)
         self.train_result_label.setSizePolicy(
@@ -805,11 +880,12 @@ class TrainPageMixin:
             return
         previous = self._selected_validation_paths()
         root = self._train_root_dir()
-        export_dirs = "、".join(str(path) for path in dataset_export_roots(root))
-        self.train_dir_label.setText(f"数据集目录：{export_dirs}")
+        self.train_dir_label.setText(
+            f"数据集目录：{dataset_root(root, self.sport)}（{sport_label(self.sport)}）"
+        )
         self._train_scan_error = ""
         try:
-            datasets = scan_datasets(root)
+            datasets = scan_datasets(root, self.sport)
         except OSError as exc:
             datasets = []
             self._train_scan_error = str(exc)
@@ -887,7 +963,7 @@ class TrainPageMixin:
             self.train_table.blockSignals(False)
             self._train_table_updating = False
 
-        self._prepared_meta = load_prepared_dataset(root)
+        self._prepared_meta = load_prepared_dataset(root, self.sport)
         self._update_train_prepared_view()
         self._update_train_preview()
 
@@ -942,7 +1018,7 @@ class TrainPageMixin:
             root = self._train_root_dir()
             self.train_preview.setText(
                 "没有找到 *_dataset 数据集。请先在任务详情里点『导出数据集』，"
-                f"导出到 {root / 'tt_datasets'}（乒乓球）或 {root / 'dmt_datasets'}（羽毛球）。"
+                f"导出到 {dataset_root(root, self.sport)}（{sport_label(self.sport)}）。"
             )
             self.train_preview.setStyleSheet("color:#6e7781;")
             self._sync_augment_controls(None)
@@ -1022,7 +1098,10 @@ class TrainPageMixin:
         meta = self._prepared_meta
         if meta:
             self.train_dataset_stack.setCurrentWidget(self.train_prepared_widget)
-            dataset_dir = str(meta.get("dataset_dir") or prepared_dataset_dir(self._train_root_dir()))
+            dataset_dir = str(
+                meta.get("dataset_dir")
+                or prepared_dataset_dir(self._train_root_dir(), self.sport)
+            )
             self.train_prepared_dir_label.setText(f"训练数据集目录：{dataset_dir}")
             lines: list[str] = []
             if meta.get("created_at"):
@@ -1071,7 +1150,8 @@ class TrainPageMixin:
                 train_total = sum(int(value or 0) for value in (meta.get("train") or {}).values())
                 val_total = sum(int(value or 0) for value in (meta.get("val") or {}).values())
                 dataset_dir = str(
-                    meta.get("dataset_dir") or prepared_dataset_dir(self._train_root_dir())
+                    meta.get("dataset_dir")
+                    or prepared_dataset_dir(self._train_root_dir(), self.sport)
                 )
                 self.train_prepared_hint.setText(
                     f"已整理训练数据集：{dataset_dir} · 训练 {train_total} 张 / 验证 {val_total} 张。"
@@ -1087,29 +1167,39 @@ class TrainPageMixin:
     # ==================================================================
     # 按钮状态 / 运行状态
     # ==================================================================
-    def is_training_running(self) -> bool:
-        worker = getattr(self, "train_worker", None)
-        return bool(getattr(self, "_train_active", False)) or bool(
-            worker is not None and worker.is_running()
-        )
-
     def _update_train_actions(self) -> None:
         if not hasattr(self, "train_start_btn"):
             return
         running = self.is_training_running()
+        my_job = self._is_active_job()
         pipeline = self.worker.is_running()
         prepared = self._prepared_meta is not None
         usable = self._usable_train_datasets()
         problem = plan_problem(self._train_plan) if self._train_plan else None
         plan_ok = bool(self._train_plan) and problem is None
 
+        other_panel = self.owner._train_active_panel
+        if running and not my_job and other_panel is not None:
+            other_title = _TRAIN_SPORT_TITLES.get(other_panel.sport, "另一套训练")
+            other_action = (
+                "正在整理训练数据集"
+                if other_panel._train_job_kind == "prepare"
+                else "正在训练"
+            )
+            busy_tip = f"{other_title}{other_action}，等结束或取消后再操作。"
+        else:
+            busy_tip = ""
+
         # 整理训练数据集
         build_ok = bool(usable) and plan_ok and not prepared
         self.train_build_btn.setEnabled(not running and not pipeline and build_ok)
         if running:
-            build_tip = (
-                "正在整理训练数据集。" if self._train_job_kind == "prepare" else "训练正在进行。"
-            )
+            if my_job:
+                build_tip = (
+                    "正在整理训练数据集。" if self._train_job_kind == "prepare" else "训练正在进行。"
+                )
+            else:
+                build_tip = busy_tip
         elif prepared:
             build_tip = "训练数据集已整理，无需重复生成；如需修改请先重新整理数据集。"
         elif pipeline:
@@ -1127,9 +1217,12 @@ class TrainPageMixin:
         # 开始训练
         self.train_start_btn.setEnabled(not running and not pipeline and prepared)
         if running:
-            start_tip = (
-                "正在整理训练数据集。" if self._train_job_kind == "prepare" else "训练正在进行。"
-            )
+            if my_job:
+                start_tip = (
+                    "正在整理训练数据集。" if self._train_job_kind == "prepare" else "训练正在进行。"
+                )
+            else:
+                start_tip = busy_tip
         elif pipeline:
             start_tip = "还有任务在处理，等任务完成或取消后才能开始训练。"
         elif not prepared:
@@ -1139,7 +1232,9 @@ class TrainPageMixin:
         self.train_start_btn.setToolTip(start_tip)
 
         self.train_cancel_btn.setEnabled(
-            running and self.train_worker.is_running() and not self._train_cancel_requested
+            my_job
+            and self.train_worker.is_running()
+            and not self._train_cancel_requested
         )
         enabled = not running
         self.train_refresh_btn.setEnabled(enabled)
@@ -1175,7 +1270,8 @@ class TrainPageMixin:
             widget.setEnabled(enabled)
 
         self.train_open_dataset_btn.setEnabled(
-            prepared and prepared_dataset_dir(self._train_root_dir()).is_dir()
+            prepared
+            and prepared_dataset_dir(self._train_root_dir(), self.sport).is_dir()
         )
         self.train_reset_dataset_btn.setEnabled(enabled and prepared)
 
@@ -1235,7 +1331,7 @@ class TrainPageMixin:
             return
 
         root = self._train_root_dir()
-        build_dir = new_prepare_dir(root)
+        build_dir = new_prepare_dir(root, self.sport)
         try:
             build_dir = build_dir.resolve()
             build_dir.mkdir(parents=True, exist_ok=True)
@@ -1249,6 +1345,7 @@ class TrainPageMixin:
         log_path = build_dir / "prepare.log"
         job_path = build_dir / "job.json"
         job = {
+            "sport": self.sport,
             "output_root": str(root),
             "validation_videos": [
                 str(Path(path).resolve()) for path in (plan.get("validation_videos") or [])
@@ -1285,7 +1382,7 @@ class TrainPageMixin:
         self._train_epoch_mark = None
         self._train_build_mark = None
         self._train_started_at = time.monotonic()
-        self._train_active = True
+        self.owner._train_active_panel = self
 
         self.train_log_path_label.setText(f"日志：{log_path}")
         self.train_log.clear()
@@ -1305,7 +1402,8 @@ class TrainPageMixin:
                 mode="prepare",
             )
         except OSError as exc:
-            self._train_active = False
+            if self.owner._train_active_panel is self:
+                self.owner._train_active_panel = None
             self._train_error = f"无法启动整理进程：{exc}"
             self._set_train_footer(
                 "整理训练数据集失败", STATUS_COLORS.get(task_store.STATUS_FAILED)
@@ -1321,7 +1419,10 @@ class TrainPageMixin:
             )
             return
         root = self._train_root_dir()
-        if self._prepared_meta is None and not prepared_dataset_dir(root).exists():
+        if (
+            self._prepared_meta is None
+            and not prepared_dataset_dir(root, self.sport).exists()
+        ):
             self._refresh_train_datasets()
             return
         answer = QMessageBox.question(
@@ -1335,12 +1436,12 @@ class TrainPageMixin:
         if answer != QMessageBox.StandardButton.Yes:
             return
         try:
-            delete_prepared_dataset(root)
+            delete_prepared_dataset(root, self.sport)
         except OSError as exc:
             QMessageBox.warning(
                 self,
                 "无法删除训练数据集",
-                f"{prepared_dataset_dir(root)}\n\n{exc}",
+                f"{prepared_dataset_dir(root, self.sport)}\n\n{exc}",
             )
             return
         self._prepared_meta = None
@@ -1349,7 +1450,7 @@ class TrainPageMixin:
         self._refresh_train_datasets()
 
     def _open_train_dataset_dir(self) -> None:
-        path = prepared_dataset_dir(self._train_root_dir())
+        path = prepared_dataset_dir(self._train_root_dir(), self.sport)
         if not path.is_dir():
             QMessageBox.information(self, "还没有训练数据集", "还没有可打开的训练数据集目录。")
             return
@@ -1376,8 +1477,8 @@ class TrainPageMixin:
                 "请先在『训练数据集』页生成训练数据集。",
             )
             return
-        dataset_dir = prepared_dataset_dir(root)
-        if not dataset_dir.is_dir() or load_prepared_dataset(root) is None:
+        dataset_dir = prepared_dataset_dir(root, self.sport)
+        if not dataset_dir.is_dir() or load_prepared_dataset(root, self.sport) is None:
             self._refresh_train_datasets()
             QMessageBox.warning(
                 self,
@@ -1391,7 +1492,7 @@ class TrainPageMixin:
             QMessageBox.warning(self, "缺少基础模型", f"找不到基础模型：\n{model_path}")
             return
 
-        run_dir = new_run_dir(root)
+        run_dir = new_run_dir(root, self.sport)
         try:
             run_dir = run_dir.resolve()
             run_dir.mkdir(parents=True, exist_ok=True)
@@ -1403,6 +1504,7 @@ class TrainPageMixin:
         log_path = run_dir / "train.log"
         job_path = run_dir / "job.json"
         job = {
+            "sport": self.sport,
             "dataset_dir": str(dataset_dir),
             "output_root": str(root),
             "run_dir": str(run_dir),
@@ -1445,7 +1547,7 @@ class TrainPageMixin:
         self._train_epoch_mark = None
         self._train_build_mark = None
         self._train_started_at = time.monotonic()
-        self._train_active = True
+        self.owner._train_active_panel = self
 
         self.train_log_path_label.setText(f"日志：{log_path}")
         self.train_log.clear()
@@ -1469,7 +1571,8 @@ class TrainPageMixin:
                 mode="train",
             )
         except OSError as exc:
-            self._train_active = False
+            if self.owner._train_active_panel is self:
+                self.owner._train_active_panel = None
             self._train_error = f"无法启动训练进程：{exc}"
             self._set_train_footer(
                 "训练启动失败", STATUS_COLORS.get(task_store.STATUS_FAILED)
@@ -1481,7 +1584,7 @@ class TrainPageMixin:
             QMessageBox.warning(self, "无法开始训练", self._train_error)
 
     def _cancel_training(self) -> None:
-        if not self.is_training_running() or not self.train_worker.is_running():
+        if not self._is_active_job() or not self.train_worker.is_running():
             return
         if self._train_cancel_requested:
             return
@@ -1607,18 +1710,6 @@ class TrainPageMixin:
             STATUS_COLORS.get(task_store.STATUS_RUNNING),
         )
 
-    def _on_train_finished(self, code: int) -> None:
-        if self._closing:
-            self._train_active = False
-            self._train_cancel_requested = False
-            return
-        self._train_active = False
-        self._refresh_train_log_view()
-        if self._train_job_kind == "prepare":
-            self._on_prepare_finished(code)
-        else:
-            self._on_training_finished(code)
-
     def _on_prepare_finished(self, code: int) -> None:
         prepare_result = self._prepare_result
         canceled = self._train_cancel_requested and not (
@@ -1635,13 +1726,15 @@ class TrainPageMixin:
             )
         elif code == 0 and prepare_result is not None:
             job_root = self._train_job_root or self._train_root_dir()
-            meta = load_prepared_dataset(job_root)
+            meta = load_prepared_dataset(job_root, self.sport)
             if meta is None and isinstance(prepare_result.get("meta"), dict):
                 meta = dict(prepare_result["meta"])
             if self._train_root_dir() == job_root:
                 self._prepared_meta = meta
             self._update_train_prepared_view()
             self._update_train_preview()
+            if hasattr(self.owner, "train_sport_tabs"):
+                self.owner.train_sport_tabs.setCurrentWidget(self)
             if hasattr(self, "train_tabs"):
                 self.train_tabs.setCurrentIndex(1)
             self._set_train_progress(100)
@@ -1804,7 +1897,10 @@ class TrainPageMixin:
             ]
             if val_names:
                 lines.append("验证视频：" + "、".join(val_names))
-        lines.append("未自动替换 models/player_action.pt；需要时手动复制上面的模型权重。")
+        lines.append(
+            f"未自动替换 {_sport_action_model_text(self.sport)}；"
+            "需要时手动复制上面的模型权重。"
+        )
         self.train_result_label.setText("\n".join(lines))
         self.train_result_label.setStyleSheet("color:#1a7f37;")
 
@@ -1846,3 +1942,85 @@ class TrainPageMixin:
             button.setText(default_text)
         except RuntimeError:  # 窗口已经关掉了
             pass
+
+
+class TrainPageMixin:
+    """训练页入口：两套运动项目子页 + 共享的训练子进程。"""
+
+    def _init_train_state(self) -> None:
+        """在主窗口搭建页面前创建训练进程和共享状态。"""
+        self.train_worker = PipelineProcess(self)
+        self.train_worker.event.connect(self._on_train_event)
+        self.train_worker.finished.connect(self._on_train_finished)
+        self.train_worker.started.connect(self._update_train_actions)
+
+        self.train_panels: dict[str, TrainSportPanel] = {}
+        self._train_active_panel: TrainSportPanel | None = None
+
+    # ==================================================================
+    # 页面
+    # ==================================================================
+    def _build_train_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        layout.addWidget(_page_header(
+            "训练",
+            "按运动项目分成两套独立的训练页：『乒乓球训练』只使用 tt_datasets，"
+            "『羽毛球训练』只使用 dmt_datasets；每套分别整理训练数据集、设置训练参数、"
+            "查看日志与结果。同一时间只能运行一套训练。训练会保留 best.pt（Top-1 最佳）"
+            "与 best_macro_f1.pt（Macro-F1 最佳），不会自动替换 models/tt_action.pt "
+            "或 models/badminton_action.pt。",
+        ))
+
+        self.train_sport_tabs = QTabWidget()
+        for sport in SPORTS:
+            panel = TrainSportPanel(self, sport)
+            self.train_panels[sport] = panel
+            self.train_sport_tabs.addTab(panel, _TRAIN_SPORT_TITLES[sport])
+        layout.addWidget(self.train_sport_tabs, 1)
+
+        self._refresh_train_datasets()
+        return page
+
+    # ==================================================================
+    # 两个训练页共享的刷新 / 事件路由
+    # ==================================================================
+    def _refresh_train_datasets(self) -> None:
+        for panel in getattr(self, "train_panels", {}).values():
+            panel.refresh_datasets()
+
+    def _update_train_actions(self) -> None:
+        for panel in getattr(self, "train_panels", {}).values():
+            panel.update_actions()
+
+    def is_training_running(self) -> bool:
+        worker = getattr(self, "train_worker", None)
+        return bool(getattr(self, "_train_active_panel", None)) or bool(
+            worker is not None and worker.is_running()
+        )
+
+    def _mark_train_cancelled(self) -> None:
+        panel = getattr(self, "_train_active_panel", None)
+        if panel is not None:
+            panel._train_cancel_requested = True
+
+    def _on_train_event(self, event: dict) -> None:
+        panel = getattr(self, "_train_active_panel", None)
+        if panel is not None:
+            panel.handle_event(event)
+
+    def _on_train_finished(self, code: int) -> None:
+        panel = getattr(self, "_train_active_panel", None)
+        self._train_active_panel = None
+        if panel is None:
+            self._update_train_actions()
+            return
+        if self._closing:
+            panel._train_cancel_requested = False
+            return
+        panel.handle_finished(code)
+        self._update_train_actions()
+        self._update_actions()

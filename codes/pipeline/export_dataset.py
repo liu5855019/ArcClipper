@@ -271,7 +271,7 @@ DATASET_DIR_NAMES = {
     SPORT_TABLE_TENNIS: "tt_datasets",
     SPORT_BADMINTON: "dmt_datasets",
 }
-# 旧版本统一导出到 datasets；扫描训练数据集时继续兼容已存在的旧目录。
+# 旧版本统一导出到 datasets；数据集查看/编辑继续兼容读取旧目录（训练页不再扫描它）。
 LEGACY_DATASET_DIR_NAME = "datasets"
 
 

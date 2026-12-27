@@ -236,7 +236,7 @@ class MainWindow(StartPageMixin, TasksPageMixin, TrainPageMixin, SettingsPageMix
             if pipeline_running:
                 self.worker.cancel()
             if self.train_worker.is_running():
-                self._train_cancel_requested = True
+                self._mark_train_cancelled()
                 self.train_worker.cancel()
                 self.train_worker.wait(5000)
         if self._preview_thread is not None and self._preview_thread.isRunning():

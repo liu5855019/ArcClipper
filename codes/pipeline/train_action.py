@@ -1,20 +1,21 @@
 # codes/pipeline/train_action.py
 # 训练动作分类模型：
-# 1) 在训练页「训练数据集」里把 {output}/tt_datasets/*_dataset、
-#    {output}/dmt_datasets/*_dataset（以及旧版 {output}/datasets/*_dataset）
-#    整理为持久化的 {output}/training_data/{train,val}/<action>/，并写入 meta.json；
-# 2) 训练时直接复用已整理的数据集，用 Ultralytics 微调分类模型；
-#    训练结果保留 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳），
-#    不自动替换 models/player_action.pt。
+# 1) 在训练页按运动项目把 {output}/tt_datasets/*_dataset（乒乓球）或
+#    {output}/dmt_datasets/*_dataset（羽毛球）整理为各自独立的持久化训练数据集
+#    {output}/training_data/<sport>/{train,val}/<action>/，并写入 meta.json；
+# 2) 训练时直接复用对应项目已整理的数据集，用 Ultralytics 微调分类模型；
+#    训练结果按项目保存在 {output}/training/<sport>/<时间>，
+#    保留 best.pt（Top-1 最佳）与 best_macro_f1.pt（Macro-F1 最佳），
+#    不自动替换 models/tt_action.pt 或 models/badminton_action.pt。
 #
 # 用法:
 #   python -m codes.pipeline.train_action <job.json>
 #   python -m codes.pipeline.train_action --prepare <prepare_job.json>
 # 训练 job.json 字段:
-#   dataset_dir, run_dir, events, log, model, epochs, imgsz, batch, accumulate,
-#   lr0, dropout, weight_decay, patience, workers, cos_lr, device
+#   sport, dataset_dir, run_dir, events, log, model, epochs, imgsz, batch,
+#   accumulate, lr0, dropout, weight_decay, patience, workers, cos_lr, device
 # 整理 job.json 字段:
-#   output_root, validation_videos, augment_ratios, events, log
+#   sport, output_root, validation_videos, augment_ratios, events, log
 #
 # 本模块顶层不 import torch / ultralytics，界面可以导入 scan_datasets / plan_split
 # 做数据集预览，而不会在界面线程加载训练框架。
@@ -38,11 +39,11 @@ from .export_dataset import (
     ACTION_ZH,
     ACTIONS,
     IMAGE_SUFFIXES,
-    LEGACY_DATASET_DIR_NAME,
     RECOMMENDED_RATIOS,
-    dataset_export_roots,
+    dataset_root,
 )
 from .paths import default_train_base_model
+from .task import DEFAULT_SPORT, SPORTS, normalize_sport, sport_label
 from .worker import _Emitter, _Redirect, _WorkerHooks
 
 DEFAULT_EPOCHS = 120
@@ -80,12 +81,13 @@ AUGMENT_PRESET = {
     "hsv_v": 0.4,
 }
 
-# 持久化训练数据集：放在输出根目录下但不是导出数据集目录，避免被 scan_datasets 当成源视频。
+# 持久化训练数据集：{output}/training_data/<sport>，按运动项目分开。
 PREPARED_DATASET_DIRNAME = "training_data"
 PREPARED_META_FILENAME = "meta.json"
-# 版本 3：pick_ball 并入 standup，并移除按打球比例删减训练集，旧版整理结果需重新生成。
-PREPARED_META_VERSION = 3
+# 版本 4：训练数据集按运动项目分目录（旧版根目录 training_data 不再复用）。
+PREPARED_META_VERSION = 4
 PREPARE_JOB_DIRNAME = "training_prepare"
+TRAIN_RUN_DIRNAME = "training"
 # 单一视频按类别划分、以及类别缺失补位时使用固定规则；界面不再暴露随机种子参数。
 SPLIT_SEED = 0
 TRAIN_SEED = 0
@@ -191,19 +193,27 @@ def scan_dataset(folder: str | Path) -> dict:
     }
 
 
-def scan_datasets(output_root: str | Path) -> list[dict]:
-    """扫描 tt_datasets / dmt_datasets（以及旧版 datasets）下所有 *_dataset 文件夹。"""
-    roots = dataset_export_roots(output_root)
-    legacy = Path(output_root) / LEGACY_DATASET_DIR_NAME
-    if legacy.is_dir():
-        roots.append(legacy)
+def scan_datasets(
+    output_root: str | Path,
+    sport: str | None = None,
+) -> list[dict]:
+    """扫描指定运动项目导出目录下的 *_dataset 文件夹。
+
+    sport 为 table_tennis 时只扫描 tt_datasets，为 badminton 时只扫描 dmt_datasets；
+    sport 为 None 时扫描两个导出目录。旧版 datasets 不再参与训练扫描。
+    """
+    root = Path(output_root)
+    if sport is None:
+        export_roots = [dataset_root(root, item) for item in SPORTS]
+    else:
+        export_roots = [dataset_root(root, normalize_sport(sport))]
     folders: list[Path] = []
-    for root in roots:
-        if not root.is_dir():
+    for export_root in export_roots:
+        if not export_root.is_dir():
             continue
         try:
             folders.extend(
-                path for path in root.iterdir()
+                path for path in export_root.iterdir()
                 if path.is_dir() and path.name.endswith("_dataset")
             )
         except OSError:
@@ -683,19 +693,30 @@ def _new_timestamp_dir(base: Path) -> Path:
     return candidate
 
 
-def new_run_dir(output_root: str | Path) -> Path:
-    """每次训练一个独立目录：{output}/training/YYYYMMDD_HHMMSS[_2]。"""
-    return _new_timestamp_dir(Path(output_root) / "training")
+def new_run_dir(output_root: str | Path, sport: str = DEFAULT_SPORT) -> Path:
+    """每次训练一个独立目录：{output}/training/<sport>/YYYYMMDD_HHMMSS[_2]。"""
+    return _new_timestamp_dir(
+        Path(output_root) / TRAIN_RUN_DIRNAME / normalize_sport(sport)
+    )
 
 
-def new_prepare_dir(output_root: str | Path) -> Path:
-    """每次整理训练数据集一个日志目录：{output}/training_prepare/YYYYMMDD_HHMMSS[_2]。"""
-    return _new_timestamp_dir(Path(output_root) / PREPARE_JOB_DIRNAME)
+def new_prepare_dir(output_root: str | Path, sport: str = DEFAULT_SPORT) -> Path:
+    """整理日志目录：{output}/training_prepare/<sport>/YYYYMMDD_HHMMSS[_2]。"""
+    return _new_timestamp_dir(
+        Path(output_root) / PREPARE_JOB_DIRNAME / normalize_sport(sport)
+    )
 
 
-def prepared_dataset_dir(output_root: str | Path) -> Path:
-    """持久化训练数据集目录：{output}/training_data。"""
-    return Path(output_root) / PREPARED_DATASET_DIRNAME
+def prepared_dataset_dir(
+    output_root: str | Path,
+    sport: str = DEFAULT_SPORT,
+) -> Path:
+    """持久化训练数据集目录：{output}/training_data/<sport>。"""
+    return (
+        Path(output_root)
+        / PREPARED_DATASET_DIRNAME
+        / normalize_sport(sport)
+    )
 
 
 def _next_target(target_dir: Path, filename: str) -> Path:
@@ -964,18 +985,25 @@ def build_prepared_dataset(
     progress=None,
     *,
     augment_ratios: dict[str, float] | None = None,
+    sport: str = DEFAULT_SPORT,
 ) -> tuple[Path, dict]:
-    """按指定验证视频整理并持久化训练数据集，随后训练直接复用。
+    """按指定验证视频整理并持久化指定运动项目的训练数据集，随后训练直接复用。
 
-    先写到同目录临时文件夹，全部完成后再整体换名为 {output}/training_data。
+    先写到同目录临时文件夹，全部完成后再整体换名为
+    {output}/training_data/<sport>。
     """
     root = _resolved_path(output_root)
-    final_dir = prepared_dataset_dir(root)
-    usable = [dataset for dataset in scan_datasets(root) if dataset.get("usable")]
+    sport = normalize_sport(sport)
+    final_dir = prepared_dataset_dir(root, sport)
+    usable = [
+        dataset
+        for dataset in scan_datasets(root, sport)
+        if dataset.get("usable")
+    ]
     if not usable:
         raise RuntimeError(
             "没有可用的训练数据集：请先把视频导出到 "
-            f"{root / 'tt_datasets'}（乒乓球）或 {root / 'dmt_datasets'}（羽毛球）。"
+            f"{dataset_root(root, sport)}（{sport_label(sport)}）。"
         )
     plan = plan_split(
         usable,
@@ -988,7 +1016,7 @@ def build_prepared_dataset(
     if final_dir.exists() and not final_dir.is_dir():
         raise RuntimeError(f"训练数据集路径被同名文件占用：{final_dir}")
     tmp_dir = final_dir.parent / (
-        f".{PREPARED_DATASET_DIRNAME}.building-{os.getpid()}-{time.time_ns()}"
+        f".{final_dir.name}.building-{os.getpid()}-{time.time_ns()}"
     )
     try:
         _, stats = materialize_dataset(plan, tmp_dir, progress=progress)
@@ -997,6 +1025,7 @@ def build_prepared_dataset(
             raise RuntimeError(f"整理后的数据集无法训练：{problem}")
         meta = {
             "version": PREPARED_META_VERSION,
+            "sport": sport,
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "output_root": str(root),
             "dataset_dir": str(final_dir),
@@ -1023,7 +1052,7 @@ def build_prepared_dataset(
         backup_dir: Path | None = None
         if final_dir.exists():
             backup_dir = final_dir.parent / (
-                f".{PREPARED_DATASET_DIRNAME}.old-{time.time_ns()}"
+                f".{final_dir.name}.old-{time.time_ns()}"
             )
             final_dir.rename(backup_dir)
         try:
@@ -1092,14 +1121,22 @@ def _load_prepared_meta(dataset_dir: str | Path) -> dict | None:
     return meta
 
 
-def load_prepared_dataset(output_root: str | Path) -> dict | None:
-    """读取当前输出目录下已整理的持久化训练数据集信息；不存在/不完整返回 None。"""
-    return _load_prepared_meta(prepared_dataset_dir(_resolved_path(output_root)))
+def load_prepared_dataset(
+    output_root: str | Path,
+    sport: str = DEFAULT_SPORT,
+) -> dict | None:
+    """读取指定运动项目已整理的持久化训练数据集信息；不存在/不完整返回 None。"""
+    return _load_prepared_meta(
+        prepared_dataset_dir(_resolved_path(output_root), sport)
+    )
 
 
-def delete_prepared_dataset(output_root: str | Path) -> bool:
-    """删除已整理的训练数据集（只删 training_data，不删除导出数据集源数据）。"""
-    path = prepared_dataset_dir(_resolved_path(output_root))
+def delete_prepared_dataset(
+    output_root: str | Path,
+    sport: str = DEFAULT_SPORT,
+) -> bool:
+    """删除指定运动项目已整理的训练数据集（不删除导出数据集源数据）。"""
+    path = prepared_dataset_dir(_resolved_path(output_root), sport)
     if not path.exists():
         return False
     if path.is_dir():
@@ -1753,6 +1790,7 @@ def train_model(
     elapsed = round(time.time() - started_at, 1)
     summary = {
         "kind": "train",
+        "sport": normalize_sport(job.get("sport")),
         "run_dir": str(job["run_dir"]),
         "dataset_dir": str(dataset_dir),
         "best": str(best),
@@ -1821,6 +1859,7 @@ def train_model(
 # ======================================================================
 def prepare_main(job_path: str) -> int:
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    sport = normalize_sport(job.get("sport"))
     run_dir = Path(job_path).parent
     run_dir.mkdir(parents=True, exist_ok=True)
     events_path = Path(job.get("events") or (run_dir / "events.jsonl"))
@@ -1842,17 +1881,22 @@ def prepare_main(job_path: str) -> int:
         emitter.emit({
             "type": "run_start",
             "kind": "prepare",
+            "sport": sport,
             "output_root": str(output_root),
-            "dataset_dir": str(prepared_dataset_dir(output_root)),
+            "dataset_dir": str(prepared_dataset_dir(output_root, sport)),
             "validation_videos": validation_videos,
             "augment_ratios": augment_ratios,
         })
 
-        usable = [dataset for dataset in scan_datasets(output_root) if dataset.get("usable")]
+        usable = [
+            dataset
+            for dataset in scan_datasets(output_root, sport)
+            if dataset.get("usable")
+        ]
         if not usable:
             raise RuntimeError(
                 "没有可用的训练数据集：请先把视频导出到 "
-                f"{output_root / 'tt_datasets'}（乒乓球）或 {output_root / 'dmt_datasets'}（羽毛球）。"
+                f"{dataset_root(output_root, sport)}（{sport_label(sport)}）。"
             )
         plan = plan_split(
             usable,
@@ -1869,6 +1913,7 @@ def prepare_main(job_path: str) -> int:
             validation_paths=validation_videos,
             progress=lambda done, total: hooks.progress("build", done, total),
             augment_ratios=augment_ratios,
+            sport=sport,
         )
         emitter.log(f"训练数据集已整理：{final_dir}")
         if meta.get("missing") or meta.get("failed") or meta.get("augment_failed"):
@@ -1888,6 +1933,7 @@ def prepare_main(job_path: str) -> int:
         emitter.emit({
             "type": "result",
             "kind": "prepare",
+            "sport": sport,
             "dataset_dir": str(final_dir),
             "meta": meta,
             "elapsed": elapsed,
@@ -1898,6 +1944,7 @@ def prepare_main(job_path: str) -> int:
         emitter.log(f"===== 训练数据集整理失败: {type(exc).__name__}: {exc} =====")
         emitter.emit({
             "type": "error",
+            "sport": sport,
             "message": f"{type(exc).__name__}: {exc}",
             "traceback": traceback.format_exc(),
         })
@@ -1915,6 +1962,7 @@ def prepare_main(job_path: str) -> int:
 
 def main(job_path: str) -> int:
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    sport = normalize_sport(job.get("sport"))
     run_dir = Path(job["run_dir"])
     run_dir.mkdir(parents=True, exist_ok=True)
     events_path = Path(job.get("events") or (run_dir / "events.jsonl"))
@@ -1972,6 +2020,7 @@ def main(job_path: str) -> int:
         emitter.emit({
             "type": "run_start",
             "kind": "train",
+            "sport": sport,
             "run_dir": str(run_dir),
             "dataset_dir": str(dataset_dir),
             "counts": counts,
@@ -2000,6 +2049,7 @@ def main(job_path: str) -> int:
         emitter.log(f"===== 训练失败: {type(exc).__name__}: {exc} =====")
         emitter.emit({
             "type": "error",
+            "sport": sport,
             "message": f"{type(exc).__name__}: {exc}",
             "traceback": traceback.format_exc(),
         })
