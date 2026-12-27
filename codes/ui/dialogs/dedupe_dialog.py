@@ -417,11 +417,34 @@ class DedupeReviewDialog(QDialog):
         recommended.setToolTip("只保留第一张，移走其余重复图")
         half = menu.addAction("去除一半(隔一去一)")
         half.setToolTip("保留第 1、3、5…张，移走第 2、4、6…张")
+        delete_group = menu.addAction("删除")
+        delete_group.setToolTip(
+            f"删除当前组：把组内全部图片移到 {DUPLICATES_DIR}/{self._action}"
+        )
         chosen = menu.exec(self.group_list.viewport().mapToGlobal(pos))
         if chosen is recommended:
             self._apply_group_rule(row, recommended=True)
         elif chosen is half:
             self._apply_group_rule(row, recommended=False)
+        elif chosen is delete_group:
+            self._delete_group(row)
+
+    def _delete_group(self, row: int) -> None:
+        """删除当前组：把组内全部图片移到 _duplicates，保留 labels 记录。"""
+        if row < 0 or row >= len(self._groups):
+            return
+        group = list(self._groups[row])
+        if not group:
+            return
+        self._selected.difference_update(group)
+        moved = self._move_chosen(sorted(group))
+        if moved is None:
+            return
+        self.status_label.setText(
+            f"当前组已删除（移入 {DUPLICATES_DIR}/{self._action}）{moved} 张；"
+            f"剩余 {len(self._groups)} 组重复，"
+            f"共 {sum(len(g) - 1 for g in self._groups)} 张重复图"
+        )
 
     def _apply_group_rule(self, row: int, recommended: bool) -> None:
         """直接对当前组执行去重：推荐去重保留第一张，去除一半保留奇数位。"""
