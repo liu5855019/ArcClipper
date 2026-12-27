@@ -3,12 +3,15 @@
 #
 # 用法:
 #   python codes\tools\draw_train.py
-#   python codes\tools\draw_train.py D:\dm\output\training\20261220_223619
-#   python codes\tools\draw_train.py D:\dm\output\training\20261220_223619\train\results.csv
+#   python codes\tools\draw_train.py --sport badminton
+#   python codes\tools\draw_train.py D:\dm\output\training\table_tennis\20261220_223619
+#   python codes\tools\draw_train.py D:\dm\output\training\table_tennis\20261220_223619\train\results.csv
 #   python codes\tools\draw_train.py --output-root D:\dm\output --output curve.png
 #
-# 默认读取 settings.json 里的输出目录，在 {输出目录}/training 下找 results.csv
-# 修改时间最新的一次训练；训练进行中也可以运行，只画已经完成的轮次。
+# 默认读取 settings.json 里的输出目录，在
+# {输出目录}/training/<sport>/<时间戳>/train/results.csv 下找修改时间最新的一次训练；
+# 也兼容旧版 {输出目录}/training/<时间戳>/train/results.csv（按乒乓球处理）。
+# 训练进行中也可以运行，只画已经完成的轮次。
 from __future__ import annotations
 
 import argparse
@@ -27,6 +30,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from codes.pipeline.paths import default_output_root, project_root
+from codes.pipeline.task import SPORTS, normalize_sport, sport_label
+
+_RESERVED_RUN_DIRS = {"dataset", "prepare"}
 
 # draw.py 里固定写死的结果列；分类训练一定会有这些列。
 REQUIRED_COLUMNS = (
@@ -59,6 +65,18 @@ def _output_root(override: str | None) -> Path:
     return default_output_root()
 
 
+def _sport_filter(value: str | None) -> str | None:
+    """解析 --sport 参数；支持英文标识和中文名称，空值表示不限制。"""
+    if value is None or str(value).strip() == "":
+        return None
+    normalized = normalize_sport(value, default="")
+    if not normalized:
+        raise RuntimeError(
+            f"未知运动项目：{value}（可选：table_tennis / badminton / 乒乓球 / 羽毛球）"
+        )
+    return normalized
+
+
 def _results_in_run(run_dir: Path) -> Path | None:
     """兼容 ArcClipper 的 {run}/train/results.csv 和直接放在 {run}/ 的情况。"""
     for relative in (Path("train") / "results.csv", Path("results.csv")):
@@ -68,17 +86,16 @@ def _results_in_run(run_dir: Path) -> Path | None:
     return None
 
 
-def find_latest_results(output_root: str | Path) -> tuple[Path, Path]:
-    """返回 (训练运行目录, results.csv)，按 results.csv 的修改时间取最新。"""
-    training_root = Path(output_root).expanduser() / "training"
-    if not training_root.is_dir():
-        raise RuntimeError(f"训练目录不存在：{training_root}")
+def _collect_run_candidates(run_root: Path) -> list[tuple[float, Path, Path]]:
+    """扫描某个目录下的训练运行子目录，返回 (mtime, 运行目录, results.csv)。"""
     candidates: list[tuple[float, Path, Path]] = []
     try:
-        children = [path for path in training_root.iterdir() if path.is_dir()]
-    except OSError as exc:
-        raise RuntimeError(f"无法读取训练目录：{training_root}（{exc}）") from exc
+        children = sorted(run_root.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return candidates
     for child in children:
+        if not child.is_dir() or child.name in _RESERVED_RUN_DIRS:
+            continue
         results = _results_in_run(child)
         if results is None:
             continue
@@ -87,22 +104,69 @@ def find_latest_results(output_root: str | Path) -> tuple[Path, Path]:
         except OSError:
             continue
         candidates.append((mtime, child, results))
+    return candidates
+
+
+def _find_latest_in_training_root(
+    training_root: Path,
+    sport: str | None = None,
+    *,
+    allow_legacy: bool = True,
+) -> tuple[Path, Path, str]:
+    """在 training 根目录下查找最新 results.csv，返回 (运行目录, csv, sport)。"""
+    candidates: list[tuple[float, Path, Path, str]] = []
+    sport_names = [sport] if sport else list(SPORTS)
+    for sport_name in sport_names:
+        sport_dir = training_root / sport_name
+        if not sport_dir.is_dir():
+            continue
+        for mtime, run_dir, results in _collect_run_candidates(sport_dir):
+            candidates.append((mtime, run_dir, results, sport_name))
+
+    # 新结构没有结果时，兼容旧版 training/<时间戳>（历史数据属于乒乓球）。
+    if allow_legacy and not candidates and (sport is None or sport == SPORTS[0]):
+        for mtime, run_dir, results in _collect_run_candidates(training_root):
+            if run_dir.name in SPORTS:
+                continue
+            candidates.append((mtime, run_dir, results, SPORTS[0]))
+
     if not candidates:
+        scope = f"{sport_label(sport)}训练" if sport else "训练"
         raise RuntimeError(
-            f"没有找到训练结果 results.csv：{training_root}\n"
+            f"没有找到{scope}结果 results.csv：{training_root}\n"
             "请先在训练页完成至少 1 轮训练，或手动指定训练目录。"
         )
-    _, run_dir, results = max(candidates, key=lambda item: item[0])
+    _, run_dir, results, detected_sport = max(candidates, key=lambda item: item[0])
+    return run_dir, results, detected_sport
+
+
+def find_latest_results(
+    output_root: str | Path,
+    sport: str | None = None,
+) -> tuple[Path, Path]:
+    """返回 (训练运行目录, results.csv)，按 results.csv 的修改时间取最新。"""
+    training_root = Path(output_root).expanduser() / "training"
+    if not training_root.is_dir():
+        raise RuntimeError(f"训练目录不存在：{training_root}")
+    run_dir, results, _ = _find_latest_in_training_root(
+        training_root, _sport_filter(sport)
+    )
     return run_dir, results
 
 
 def resolve_results(
     target: str | None,
     output_root: str | None = None,
+    sport: str | None = None,
 ) -> tuple[Path, Path]:
-    """把用户给的运行目录/train 目录/results.csv 解析成 (运行目录, csv 路径)。"""
+    """把用户给的运行目录/train 目录/results.csv 解析成 (运行目录, csv 路径)。
+
+    也支持直接传训练页的 sport 目录（如 training/badminton）、training 目录或
+    输出根目录，此时返回对应范围内最新的一次训练结果。
+    """
+    sport_filter = _sport_filter(sport)
     if not target:
-        return find_latest_results(_output_root(output_root))
+        return find_latest_results(_output_root(output_root), sport_filter)
 
     path = Path(target).expanduser()
     if not path.is_absolute():
@@ -122,6 +186,24 @@ def resolve_results(
                 else path
             )
             return run_dir, results
+        if path.name in SPORTS and path.parent.name == "training":
+            if sport_filter and sport_filter != path.name:
+                raise RuntimeError(
+                    f"指定目录属于{sport_label(path.name)}，"
+                    f"与 --sport {sport_label(sport_filter)} 不一致：{path}"
+                )
+            run_dir, csv_path, _ = _find_latest_in_training_root(
+                path.parent, path.name, allow_legacy=False
+            )
+            return run_dir, csv_path
+        if path.name == "training":
+            run_dir, csv_path, _ = _find_latest_in_training_root(path, sport_filter)
+            return run_dir, csv_path
+        if (path / "training").is_dir():
+            run_dir, csv_path, _ = _find_latest_in_training_root(
+                path / "training", sport_filter
+            )
+            return run_dir, csv_path
         raise RuntimeError(
             f"目录里没有 results.csv：{path}\n"
             "应为 {训练目录}/train/results.csv，或直接指定 results.csv。"
@@ -292,6 +374,14 @@ def _main_lr_series(
     return key, epochs[skipped:], values[skipped:], skipped
 
 
+def _sport_of_run_dir(run_dir: Path) -> str | None:
+    """新结构 training/<sport>/<时间戳> 返回运动项目；旧结构返回 None。"""
+    parent = run_dir.parent
+    if parent.name in SPORTS and parent.parent.name == "training":
+        return parent.name
+    return None
+
+
 def plot_results(
     run_dir: Path,
     csv_path: Path,
@@ -312,7 +402,13 @@ def plot_results(
     top5 = [value * 100.0 for value in columns["metrics/accuracy_top5"]]
 
     fig, axes = plt.subplots(2, 3, figsize=(16, 10))
-    fig.suptitle(f"训练指标 · {run_dir.name}", fontsize=18, fontweight="bold")
+    run_sport = _sport_of_run_dir(run_dir)
+    title = (
+        f"训练指标 · {sport_label(run_sport)} · {run_dir.name}"
+        if run_sport
+        else f"训练指标 · {run_dir.name}"
+    )
+    fig.suptitle(title, fontsize=18, fontweight="bold")
 
     # 1. 训练损失
     ax1 = axes[0, 0]
@@ -523,11 +619,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "run",
         nargs="?",
-        help="训练运行目录、{run}/train 目录或 results.csv；不填则自动找最新训练。",
+        help=(
+            "训练运行目录、{run}/train 目录、results.csv，或运动项目目录"
+            "（training/table_tennis 等）；不填则自动找最新训练。"
+        ),
     )
     parser.add_argument(
         "--output-root",
         help="输出根目录（默认读取 settings.json，找不到则用项目 output 目录）。",
+    )
+    parser.add_argument(
+        "--sport",
+        help="只查找指定运动项目的最近训练：table_tennis / badminton（也支持中文）。",
     )
     parser.add_argument(
         "-o",
@@ -542,7 +645,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        run_dir, csv_path = resolve_results(args.run, args.output_root)
+        run_dir, csv_path = resolve_results(
+            args.run, args.output_root, args.sport
+        )
         if args.output:
             output_path = Path(args.output).expanduser()
             if not output_path.is_absolute():
