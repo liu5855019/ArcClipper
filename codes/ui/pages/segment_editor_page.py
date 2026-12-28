@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from codes.pipeline import task as task_store
-from codes.pipeline.clip import delete_segment, segment_duration, segment_span
+from codes.pipeline.clip import delete_segment, segment_span
 from codes.pipeline.stage_specs import merged_video_path
 from codes.ui.core.common import _make_selectable, _segment_files, _task_stem
 from codes.ui.widgets.controls import _MergeThread
@@ -50,7 +51,9 @@ class SegmentEditorPageMixin:
         self.segment_merge_btn.clicked.connect(self._remerge_segments)
         header.addWidget(self.segment_merge_btn)
         self.segment_delete_btn = QPushButton("删除该分段")
-        self.segment_delete_btn.setToolTip("删除当前选中的分段，成片需要点「重新合成」才会更新。")
+        self.segment_delete_btn.setToolTip(
+            "删除当前选中的分段（Delete 键）；成片需要点「重新合成」才会更新。"
+        )
         self.segment_delete_btn.clicked.connect(self._delete_selected_segment)
         self.segment_delete_btn.setEnabled(False)
         header.addWidget(self.segment_delete_btn)
@@ -67,6 +70,7 @@ class SegmentEditorPageMixin:
 
         controls = QHBoxLayout()
         self.segment_play_btn = QPushButton("播放")
+        self.segment_play_btn.setToolTip("播放/暂停（空格键）")
         self.segment_play_btn.clicked.connect(self._toggle_segment_play)
         controls.addWidget(self.segment_play_btn)
         self.segment_continuous_checkbox = QCheckBox("连续播放")
@@ -91,19 +95,22 @@ class SegmentEditorPageMixin:
         self._on_segment_volume_changed(self.segment_volume_slider.value())
         layout.addLayout(controls)
 
-        listing = QGroupBox("所有分段")
+        self.segment_listing = QGroupBox("所有分段 (0段)")
+        listing = self.segment_listing
         listing_layout = QVBoxLayout(listing)
-        self.segment_hint = _make_selectable(QLabel("点击下面的分段即可在上方播放。"))
+        self.segment_hint = _make_selectable(
+            QLabel("点击下面的分段即可在上方播放；选中后按 Delete 键可删除。")
+        )
         self.segment_hint.setStyleSheet("color:#8c959f; font-size:11px;")
         listing_layout.addWidget(self.segment_hint)
         self.segment_scroll = QScrollArea()
         self.segment_scroll.setWidgetResizable(True)
         self.segment_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.segment_scroll.setFixedHeight(96)
+        self.segment_scroll.setFixedHeight(108)
         self.segment_strip = QWidget()
         self.segment_strip_layout = QHBoxLayout(self.segment_strip)
         self.segment_strip_layout.setContentsMargins(2, 2, 2, 2)
-        self.segment_strip_layout.setSpacing(6)
+        self.segment_strip_layout.setSpacing(8)
         self.segment_strip_layout.addStretch(1)
         self.segment_scroll.setWidget(self.segment_strip)
         listing_layout.addWidget(self.segment_scroll)
@@ -114,6 +121,15 @@ class SegmentEditorPageMixin:
         self._segment_work: Path | None = None
         self._segment_selected: Path | None = None
         self._merge_thread: _MergeThread | None = None
+
+        self.segment_space_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), page)
+        self.segment_space_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.segment_space_shortcut.setAutoRepeat(False)
+        self.segment_space_shortcut.activated.connect(self._on_segment_space_shortcut)
+        self.segment_delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), page)
+        self.segment_delete_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.segment_delete_shortcut.setAutoRepeat(False)
+        self.segment_delete_shortcut.activated.connect(self._on_segment_delete_shortcut)
 
         self.segment_player.positionChanged.connect(self._on_segment_position)
         self.segment_player.durationChanged.connect(self._on_segment_duration)
@@ -129,9 +145,12 @@ class SegmentEditorPageMixin:
             return
         self._segment_work = Path(self._detail_task_path).parent
         self.segment_title.setText(f"分段编辑 - {_task_stem(task)}")
-        self.segment_hint.setText("点击下面的分段即可在上方播放；删除后点「重新合成」更新成片。")
+        self.segment_hint.setText(
+            "点击下面的分段即可在上方播放；选中后按 Delete 键删除，删除后点「重新合成」更新成片。"
+        )
         self.tasks_stack.setCurrentIndex(2)
         self._load_segment_strip(autoplay_first=True)
+        self.segment_play_btn.setFocus(Qt.FocusReason.OtherFocusReason)
         self._update_actions()
 
     def _load_segment_strip(self, autoplay_first: bool = False) -> None:
@@ -142,6 +161,7 @@ class SegmentEditorPageMixin:
                 widget.deleteLater()
         self._segment_buttons = []
         self._segment_paths = _segment_files(self._segment_work) if self._segment_work else []
+        self.segment_listing.setTitle(f"所有分段 ({len(self._segment_paths)}段)")
 
         if not self._segment_paths:
             empty = _make_selectable(QLabel("还没有分段文件，先跑完「回合分段」阶段。"))
@@ -156,16 +176,10 @@ class SegmentEditorPageMixin:
 
         for index, path in enumerate(self._segment_paths):
             span = segment_span(path)
-            text = f"{index + 1}."
-            if span is not None:
-                text += f" {_fmt_seconds(span[0])}"
-            duration = segment_duration(path)
-            if duration is not None:
-                text += f" · {duration:.1f}s"
-            button = QPushButton(text)
+            button = QPushButton(_segment_button_text(index, span))
             button.setCheckable(True)
-            button.setToolTip(str(path))
-            button.setMinimumWidth(88)
+            button.setMinimumWidth(188)
+            button.setFixedHeight(68)
             button.clicked.connect(lambda _=False, p=path: self._select_segment(p))
             self.segment_strip_layout.addWidget(button)
             self._segment_buttons.append(button)
@@ -191,6 +205,18 @@ class SegmentEditorPageMixin:
             self.segment_player.pause()
         else:
             self.segment_player.play()
+
+    def _on_segment_space_shortcut(self) -> None:
+        if self.stack.currentIndex() != 1 or self.tasks_stack.currentIndex() != 2:
+            return
+        self._toggle_segment_play()
+
+    def _on_segment_delete_shortcut(self) -> None:
+        if self.stack.currentIndex() != 1 or self.tasks_stack.currentIndex() != 2:
+            return
+        if self._segment_selected is None or not self._segment_selected.is_file():
+            return
+        self._delete_selected_segment()
 
     def _on_segment_slider_moved(self, value: int) -> None:
         self.segment_player.setPosition(int(value))
@@ -253,8 +279,28 @@ class SegmentEditorPageMixin:
         path = self._segment_selected
         if path is None or not path.is_file():
             return
+        index = (
+            self._segment_paths.index(path) + 1
+            if path in self._segment_paths else 0
+        )
+        span = segment_span(path)
+        if index:
+            label = f"第 {index} 段"
+        else:
+            label = "当前分段"
+        if span is not None:
+            detail = (
+                f"{label}（{_fmt_seconds(span[0])} → {_fmt_seconds(span[1])}，"
+                f"时长 {span[1] - span[0]:.1f}s）"
+            )
+        else:
+            detail = label
         answer = QMessageBox.question(
-            self, "删除分段", f"确定删除这个分段吗？\n{path.name}",
+            self,
+            "删除分段",
+            (
+                f"确定删除 {detail} 吗？\n"
+            ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -334,6 +380,14 @@ class SegmentEditorPageMixin:
                     stage["status"] = "等待中"
                     stage["elapsed"] = None
         task_store.save_task(Path(self._detail_task_path).parent, task)
+
+
+def _segment_button_text(index: int, span: tuple[float, float] | None) -> str:
+    """分段按钮两行文字：第一行序号和时长，第二行起止时间。"""
+    if span is None:
+        return f"第 {index + 1} 段\n时长未知"
+    start, end = span
+    return f"第 {index + 1} 段 · 时长 {end - start:.1f}s\n{_fmt_seconds(start)} → {_fmt_seconds(end)}"
 
 
 def _fmt_seconds(seconds) -> str:
