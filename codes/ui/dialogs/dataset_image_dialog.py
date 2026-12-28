@@ -32,6 +32,10 @@ from codes.ui.widgets.controls import _ImageView
 _SELECTED_ACTION_STYLE = (
     "QPushButton{background:#ddf4ff; color:#0969da; font-weight:bold;}"
 )
+# 所在分类与预测分类不一致时，用橙色提示预测分类。
+_MISMATCH_ACTION_STYLE = (
+    "QPushButton{background:#ffd8a8; color:#b45309; font-weight:bold;}"
+)
 # 右侧按钮列固定宽度，避免分类/预测文字长度或高亮加粗导致按钮宽度跳动。
 _ACTION_COL_WIDTH = 160
 _ACTION_BUTTON_HEIGHT = 50
@@ -77,8 +81,21 @@ class DatasetImageEditorDialog(QDialog):
     def _class_text(self, record: dict | None) -> str:
         raise NotImplementedError
 
-    def _highlight_action(self, record: dict):
+    def _current_action(self, record: dict) -> str | None:
+        """记录当前所在分类；根目录待编辑时没有所在分类按钮。"""
+        return None
+
+    def _highlight_action(self, record: dict) -> str | None:
         return record.get("action") if has_prediction(record) else None
+
+    def _highlight_style(self, action: str, record: dict | None) -> str:
+        if record is None or not has_prediction(record):
+            return _SELECTED_ACTION_STYLE
+        predicted = str(record.get("action"))
+        current = self._current_action(record)
+        if action == predicted and current is not None and current != predicted:
+            return _MISMATCH_ACTION_STYLE
+        return _SELECTED_ACTION_STYLE
 
     def _empty_file_text(self) -> str:
         return "没有待编辑的图片"
@@ -280,7 +297,7 @@ class DatasetImageEditorDialog(QDialog):
         for key, button in self._action_buttons.items():
             button.setEnabled(True)
             button.setStyleSheet(
-                _SELECTED_ACTION_STYLE if key == highlighted else ""
+                self._highlight_style(key, record) if key == highlighted else ""
             )
 
     def _after_removed(self) -> None:

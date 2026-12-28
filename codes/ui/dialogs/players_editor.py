@@ -66,10 +66,15 @@ class DatasetActionBrowserDialog(DatasetImageEditorDialog):
             return f"{current}\n预测：{action_label(predicted)}"
         return f"{current}\n预测：—"
 
-    def _highlight_action(self, record: dict):
+    def _current_action(self, record: dict) -> str | None:
+        return self._action
+
+    def _highlight_action(self, record: dict) -> str | None:
+        if has_prediction(record):
+            return record.get("action")
         if self._action != TODO_DIR:
             return self._action
-        return record.get("action") if has_prediction(record) else None
+        return None
 
     def _empty_file_text(self) -> str:
         if self._action == TODO_DIR:
