@@ -10,6 +10,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMessageBox
 
 from codes.pipeline import task as task_store
+from codes.pipeline.dataset_records import regenerate_labels_from_action
 from codes.pipeline.export_dataset import (
     CONFIDENCE_THRESHOLD,
     dataset_counts,
@@ -252,6 +253,10 @@ class TaskExportMixin:
         if export_dir is None:
             QMessageBox.information(self, "还没有导出结果", "先点「导出数据集」。")
             return
+        try:
+            regenerate_labels_from_action(export_dir)
+        except OSError as exc:
+            QMessageBox.warning(self, "生成 labels.json 失败", str(exc))
         dialog = PlayersEditorDialog(export_dir, self)
         if dialog.is_empty():
             dialog.save_if_dirty()

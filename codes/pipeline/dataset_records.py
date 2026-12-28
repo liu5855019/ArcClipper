@@ -11,10 +11,14 @@ from pathlib import Path
 
 from .export_dataset import (
     ACTIONS,
+    DUPLICATES_DIR,
     IMAGE_SUFFIXES,
+    LABELS_NAME,
+    TODO_DIR,
     has_prediction,
     label_filename,
     load_labels_state,
+    save_labels,
 )
 
 _ACTION_JSON_SUFFIX = "_3_classify_action.json"
@@ -185,6 +189,56 @@ def _build_pending(
                     by_name[name] = record
         pending.append(record)
     return pending
+
+
+def _images_excluding_duplicates(export_dir: Path) -> list[Path]:
+    """列出数据集内除 _duplicates 外的所有图片，按目录和文件名排序。"""
+    images: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(export_dir):
+        dirnames[:] = sorted(
+            name for name in dirnames if name != DUPLICATES_DIR
+        )
+        for filename in sorted(filenames):
+            if Path(filename).suffix.lower() in IMAGE_SUFFIXES:
+                images.append(Path(dirpath) / filename)
+    return images
+
+
+def regenerate_labels_from_action(export_dir: str | Path) -> bool:
+    """labels.json 不存在且还有未分类照片时，按动作分类结果重建 labels.json。
+
+    未分类照片指根目录或 todo/ 里的图片；只有匹配到动作分类预测的图片才写入
+    记录（不含 _duplicates），找不到动作分类结果时不生成。返回是否已生成。
+    """
+    folder = Path(export_dir)
+    if (folder / LABELS_NAME).is_file():
+        return False
+    if not (image_files(folder) or image_files(folder / TODO_DIR)):
+        return False
+    if _action_json_for_dataset(folder) is None:
+        return False
+    predictions = _load_action_predictions(folder)
+    if not predictions:
+        return False
+
+    records: list[dict] = []
+    seen: set[str] = set()
+    for path in _images_excluding_duplicates(folder):
+        if path.name in seen:
+            continue
+        key = _prediction_key(path.name)
+        if key is None or key not in predictions:
+            continue
+        action, conf = predictions[key]
+        record = record_from_filename(path.name)
+        record["action"] = action
+        record["action_conf"] = conf
+        records.append(record)
+        seen.add(path.name)
+    if not records:
+        return False
+    save_labels(folder, records)
+    return True
 
 
 def load_root_records(export_dir: str | Path) -> tuple[list[dict], list[dict], bool]:
