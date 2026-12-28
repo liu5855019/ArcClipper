@@ -2,7 +2,7 @@
 # 训练页按运动项目分成两套独立页面：「乒乓球训练」「羽毛球训练」。
 # 每套页面内部保留两个标签页：
 # 1) 训练数据集：乒乓球只扫描 {输出目录}/tt_datasets/*_dataset，
-#    羽毛球只扫描 {输出目录}/dmt_datasets/*_dataset，指定哪些视频作为验证集，
+#    羽毛球只扫描 {输出目录}/bmt_datasets/*_dataset，指定哪些视频作为验证集，
 #    一次性生成对应项目持久化的 {输出目录}/training/<sport>/dataset；
 #    生成后编辑器隐藏，只展示只读摘要；
 # 2) 训练参数与日志：设置训练参数、启动/取消训练、查看结果和详细日志。
@@ -356,7 +356,7 @@ class TrainSportPanel(QWidget):
         title = QLabel("训练集类别平衡（属性增强 / 减少图片）")
         title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         title.setToolTip(
-            "1. 只写入整理后的训练集，不改动 tt_datasets / dmt_datasets 源图；验证集保留全量。\n"
+            "1. 只写入整理后的训练集，不改动 tt_datasets / bmt_datasets 源图；验证集保留全量。\n"
             "2. 增强只做亮度/对比度/饱和度/色相/轻微模糊噪点等属性变化。\n"
             "3. 生成时按固定随机种子均匀分给不同原图。"
         )
@@ -1994,7 +1994,7 @@ class TrainPageMixin:
         layout.addWidget(_page_header(
             "训练",
             "按运动项目分成两套独立的训练页：『乒乓球训练』只使用 tt_datasets，"
-            "『羽毛球训练』只使用 dmt_datasets；每套分别整理训练数据集、设置训练参数、"
+            "『羽毛球训练』只使用 bmt_datasets；每套分别整理训练数据集、设置训练参数、"
             "查看日志与结果。同一时间只能运行一套训练。训练会保留 best.pt（Top-1 最佳）"
             "与 best_macro_f1.pt（Macro-F1 最佳），不会自动替换 models/tt_action.pt "
             "或 models/badminton_action.pt。",

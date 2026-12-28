@@ -1,6 +1,6 @@
 # codes/pipeline/export_dataset.py
 # 为训练数据导出裁剪图：直接读取动作分类结果，按运动项目导出到
-# {output}/tt_datasets/{视频名}_dataset（乒乓球）或 {output}/dmt_datasets/{视频名}_dataset（羽毛球）。
+# {output}/tt_datasets/{视频名}_dataset（乒乓球）或 {output}/bmt_datasets/{视频名}_dataset（羽毛球）。
 # 裁剪范围与动作分类推理保持一致：bbox 左右各扩 20%、上下各扩 10%。
 # labels.json 只按文件名记录预测结果（action/action_conf），不记录文件所在文件夹。
 
@@ -266,17 +266,17 @@ class _Cancelled(Exception):
     pass
 
 
-# 导出根目录按运动项目分开：乒乓球 -> tt_datasets，羽毛球 -> dmt_datasets。
+# 导出根目录按运动项目分开：乒乓球 -> tt_datasets，羽毛球 -> bmt_datasets。
 DATASET_DIR_NAMES = {
     SPORT_TABLE_TENNIS: "tt_datasets",
-    SPORT_BADMINTON: "dmt_datasets",
+    SPORT_BADMINTON: "bmt_datasets",
 }
 # 旧版本统一导出到 datasets；数据集查看/编辑继续兼容读取旧目录（训练页不再扫描它）。
 LEGACY_DATASET_DIR_NAME = "datasets"
 
 
 def dataset_export_roots(output_root: str | Path) -> list[Path]:
-    """两个导出根目录：tt_datasets（乒乓球）、dmt_datasets（羽毛球）。"""
+    """两个导出根目录：tt_datasets（乒乓球）、bmt_datasets（羽毛球）。"""
     root = Path(output_root)
     return [
         root / DATASET_DIR_NAMES[SPORT_TABLE_TENNIS],
@@ -303,7 +303,7 @@ def dataset_dir(
     name: str,
     sport: str = DEFAULT_SPORT,
 ) -> Path:
-    """数据集导出目录：{output}/tt_datasets 或 dmt_datasets 下的 {视频名}_dataset。"""
+    """数据集导出目录：{output}/tt_datasets 或 bmt_datasets 下的 {视频名}_dataset。"""
     return dataset_root(output_root, sport) / f"{_safe_dir_name(name)}_dataset"
 
 

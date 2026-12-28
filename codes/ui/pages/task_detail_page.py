@@ -162,7 +162,7 @@ class TaskDetailPageMixin(TaskExportMixin):
             "点击后选择导出方式：直接导出 / 按预测结果导出 / "
             f"按大于 {CONFIDENCE_THRESHOLD:g} 可信度导出。\n"
             "读取动作分类结果，把每帧每名运动员裁剪后按运动项目导出到 输出目录\\tt_datasets（乒乓球）"
-            "或 dmt_datasets（羽毛球）下的 <视频名>_dataset 文件夹，\n"
+            "或 bmt_datasets（羽毛球）下的 <视频名>_dataset 文件夹，\n"
             "同时生成 labels.json；文件名带视频名防重名，bbox 左右扩 20%、上下扩 10%"
         )
         self.detail_players_export_btn.clicked.connect(self._export_players)

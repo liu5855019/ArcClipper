@@ -17,7 +17,7 @@ MODEL_REPO = "liu5855019/dm-assets"
 MODEL_BRANCH = "main"
 MODEL_REMOTE_DIRS = {
     "tt": "ArcClipper/models/tt",
-    "badminton": "ArcClipper/models/dmt",
+    "badminton": "ArcClipper/models/bmt",
 }
 MODEL_REMOTE_DIR = MODEL_REMOTE_DIRS["tt"]
 MODEL_LABELS = {
@@ -246,7 +246,7 @@ def fetch_latest_remote_tt_model(timeout: float = _CHECK_TIMEOUT) -> dict:
 def fetch_latest_remote_badminton_model(
     timeout: float = _CHECK_TIMEOUT,
 ) -> dict:
-    """读取 dm-assets/ArcClipper/models/dmt 并返回日期最新的 .pt 信息。"""
+    """读取 dm-assets/ArcClipper/models/bmt 并返回日期最新的 .pt 信息。"""
     return fetch_latest_remote_model("badminton", timeout=timeout)
 
 

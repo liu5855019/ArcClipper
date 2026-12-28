@@ -1,7 +1,7 @@
 # codes/pipeline/train_action.py
 # 训练动作分类模型：
 # 1) 在训练页按运动项目把 {output}/tt_datasets/*_dataset（乒乓球，5 类）或
-#    {output}/dmt_datasets/*_dataset（羽毛球，3 类）整理为各自独立的持久化训练数据集
+#    {output}/bmt_datasets/*_dataset（羽毛球，3 类）整理为各自独立的持久化训练数据集
 #    {output}/training/<sport>/dataset/{train,val}/<action>/，并写入 meta.json；
 #    羽毛球训练类别为 打球 / 站立 / 其他，读取旧目录时发球并入打球、准备打球并入站立；
 # 2) 训练时直接复用对应项目已整理的数据集，用 Ultralytics 微调分类模型；
@@ -282,7 +282,7 @@ def scan_datasets(
 ) -> list[dict]:
     """扫描指定运动项目导出目录下的 *_dataset 文件夹。
 
-    sport 为 table_tennis 时只扫描 tt_datasets，为 badminton 时只扫描 dmt_datasets；
+    sport 为 table_tennis 时只扫描 tt_datasets，为 badminton 时只扫描 bmt_datasets；
     sport 为 None 时扫描两个导出目录。旧版 datasets 不再参与训练扫描。
     每个数据集按所属运动项目的训练类别统计。
     """
