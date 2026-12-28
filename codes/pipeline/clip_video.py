@@ -11,7 +11,7 @@
 
 # ========================= 参数配置（集中在此，改这里即可调参） =========================
 # SERVE_HEAD_SECONDS: 发球前保留的秒数（发球开始前再多保留的时长）
-SERVE_HEAD_SECONDS = 1.0
+SERVE_HEAD_SECONDS = 1.5
 # NO_FIRE_HEAD_SECONDS: 未检测到发球时，打球开始前保留的秒数
 NO_FIRE_HEAD_SECONDS = 2.0
 # PLAY_TAIL_SECONDS: 打球后保留的秒数（打球结束后再多保留的时长）

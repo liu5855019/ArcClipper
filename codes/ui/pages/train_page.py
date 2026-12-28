@@ -5,7 +5,8 @@
 #    羽毛球只扫描 {输出目录}/bmt_datasets/*_dataset，指定哪些视频作为验证集，
 #    一次性生成对应项目持久化的 {输出目录}/training/<sport>/dataset；
 #    生成后编辑器隐藏，只展示只读摘要；
-# 2) 训练参数与日志：设置训练参数、启动/取消训练、查看结果和详细日志。
+# 2) 训练参数与日志：设置训练参数、启动/取消训练、查看结果和详细日志；
+#    点击「开始训练」并通过校验后按项目保存到 settings.json，下次启动自动加载。
 # 每个项目统一在 {输出目录}/training/<sport>/ 下：dataset/、prepare/<时间>/、<训练时间>/；
 # 旧版 training_data / training_prepare / training 根目录数据会复制到乒乓球目录；
 # 两个项目的数据集、参数、日志、训练结果互相独立，同一时间只允许一套训练运行；
@@ -15,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 
@@ -90,6 +92,61 @@ from codes.pipeline.train_action import (
 )
 from codes.ui.core.common import STATUS_COLORS, _fmt_duration, _page_header
 from codes.ui.core.worker_client import PipelineProcess
+
+# 训练参数按运动项目分别保存在 settings.json 中。
+TRAIN_PARAMS_SETTING_KEYS = {
+    SPORT_TABLE_TENNIS: "train_params",
+    SPORT_BADMINTON: "badminton_train_params",
+}
+DEFAULT_TRAIN_DEVICE = "auto"
+_TRAIN_DEVICE_VALUES = {"auto", "cpu", "gpu"}
+
+
+def _coerce_train_int(
+    value: object, default: int, minimum: int, maximum: int
+) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(minimum, min(maximum, number))
+
+
+def _coerce_train_float(
+    value: object, default: float, minimum: float, maximum: float
+) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(minimum, min(maximum, number))
+
+
+def _coerce_train_bool(value: object, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off", ""}:
+            return False
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+def _normalize_train_device(value: object) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in _TRAIN_DEVICE_VALUES else DEFAULT_TRAIN_DEVICE
+
 
 # 与数据集统计弹窗一致：占训练集比例高于/低于推荐 5 个百分点以上分别标红/标蓝，
 # 差值在 5 个百分点以内标绿。
@@ -701,6 +758,80 @@ class TrainSportPanel(QWidget):
         )
         grid.addWidget(note, 7, 0, 1, 4)
         return box
+
+    # ==================================================================
+    # 训练参数持久化
+    # ==================================================================
+    def train_params_setting_key(self) -> str:
+        return TRAIN_PARAMS_SETTING_KEYS[self.sport]
+
+    def _collect_train_params(self) -> dict:
+        return {
+            "epochs": int(self.train_epochs.value()),
+            "imgsz": int(self.train_imgsz.value()),
+            "batch": int(self.train_batch.value()),
+            "accumulate": int(self.train_accumulate.value()),
+            "dropout": float(self.train_dropout.value()),
+            "weight_decay": float(self.train_weight_decay.value()),
+            "lr0": float(self.train_lr0.value()),
+            "patience": int(self.train_patience.value()),
+            "workers": int(self.train_workers.value()),
+            "cos_lr": bool(self.train_cos_lr.isChecked()),
+            "device": str(
+                self.train_device.currentData() or DEFAULT_TRAIN_DEVICE
+            ),
+        }
+
+    def apply_train_params(self, stored: object) -> None:
+        if isinstance(stored, str):
+            try:
+                stored = json.loads(stored)
+            except (TypeError, ValueError):
+                stored = {}
+        if not isinstance(stored, dict):
+            stored = {}
+
+        int_fields = (
+            ("epochs", self.train_epochs, DEFAULT_EPOCHS),
+            ("imgsz", self.train_imgsz, DEFAULT_IMGSZ),
+            ("batch", self.train_batch, DEFAULT_BATCH),
+            ("accumulate", self.train_accumulate, DEFAULT_ACCUMULATE),
+            ("patience", self.train_patience, DEFAULT_PATIENCE),
+            ("workers", self.train_workers, DEFAULT_WORKERS),
+        )
+        for name, widget, default in int_fields:
+            widget.setValue(
+                _coerce_train_int(
+                    stored.get(name),
+                    default,
+                    widget.minimum(),
+                    widget.maximum(),
+                )
+            )
+
+        float_fields = (
+            ("dropout", self.train_dropout, DEFAULT_DROPOUT),
+            ("weight_decay", self.train_weight_decay, DEFAULT_WEIGHT_DECAY),
+            ("lr0", self.train_lr0, DEFAULT_LR0),
+        )
+        for name, widget, default in float_fields:
+            widget.setValue(
+                _coerce_train_float(
+                    stored.get(name),
+                    default,
+                    widget.minimum(),
+                    widget.maximum(),
+                )
+            )
+
+        self.train_cos_lr.setChecked(
+            _coerce_train_bool(stored.get("cos_lr"), DEFAULT_COS_LR)
+        )
+        device = _normalize_train_device(
+            stored.get("device", DEFAULT_TRAIN_DEVICE)
+        )
+        index = self.train_device.findData(device)
+        self.train_device.setCurrentIndex(max(index, 0))
 
     def _build_train_result_box(self) -> QGroupBox:
         box = QGroupBox("训练结果")
@@ -1528,6 +1659,7 @@ class TrainSportPanel(QWidget):
         events_path = run_dir / "events.jsonl"
         log_path = run_dir / "train.log"
         job_path = run_dir / "job.json"
+        train_params = self._collect_train_params()
         job = {
             "sport": self.sport,
             "dataset_dir": str(dataset_dir),
@@ -1536,17 +1668,7 @@ class TrainSportPanel(QWidget):
             "events": str(events_path),
             "log": str(log_path),
             "model": str(model_path),
-            "epochs": int(self.train_epochs.value()),
-            "imgsz": int(self.train_imgsz.value()),
-            "batch": int(self.train_batch.value()),
-            "accumulate": int(self.train_accumulate.value()),
-            "dropout": float(self.train_dropout.value()),
-            "weight_decay": float(self.train_weight_decay.value()),
-            "lr0": float(self.train_lr0.value()),
-            "patience": int(self.train_patience.value()),
-            "workers": int(self.train_workers.value()),
-            "cos_lr": bool(self.train_cos_lr.isChecked()),
-            "device": str(self.train_device.currentData()),
+            **train_params,
         }
         try:
             events_path.unlink(missing_ok=True)
@@ -1556,6 +1678,14 @@ class TrainSportPanel(QWidget):
         except OSError as exc:
             QMessageBox.warning(self, "无法写入训练配置", f"{job_path}\n\n{exc}")
             return
+
+        # 只在通过校验、训练配置成功写入后保存参数；未开始训练的改动不持久化。
+        self.owner.settings.setValue(
+            self.train_params_setting_key(), train_params
+        )
+        settings_saved = self.owner.settings.sync()
+        if not settings_saved:
+            self.owner._warn_settings_not_saved()
 
         self._train_job_kind = "train"
         self._prepare_result = None
@@ -2013,6 +2143,12 @@ class TrainPageMixin:
     # ==================================================================
     # 两个训练页共享的刷新 / 事件路由
     # ==================================================================
+    def _load_train_params(self) -> None:
+        for panel in getattr(self, "train_panels", {}).values():
+            panel.apply_train_params(
+                self.settings.value(panel.train_params_setting_key(), {})
+            )
+
     def _refresh_train_datasets(self) -> None:
         for panel in getattr(self, "train_panels", {}).values():
             panel.refresh_datasets()

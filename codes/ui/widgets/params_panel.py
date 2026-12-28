@@ -16,15 +16,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from codes.pipeline.config import ClipParams, PipelineConfig
+from codes.pipeline.config import ClipParams, default_pipeline_config
+from codes.pipeline.task import SPORT_TABLE_TENNIS, normalize_sport
 from codes.ui.core.common import _make_selectable
 
 
 class ParamsPanel(QScrollArea):
     changed = Signal()
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, sport: str = SPORT_TABLE_TENNIS) -> None:
         super().__init__(parent)
+        self._default_sport = normalize_sport(sport)
         self.setWidgetResizable(True)
         self.widgets: dict[str, QWidget] = {}
         # 配置项标题 -> QLabel；用来统一挂悬停注释。
@@ -57,8 +59,10 @@ class ParamsPanel(QScrollArea):
         self.widgets["frame_interval"].setToolTip("每隔 N 帧取一帧。越小越准，但推理时间成倍增加。")
         self._add_row(form, "frame_interval", "抽帧间隔", self.widgets["frame_interval"])
 
-        self.widgets["imgsz"] = self._spin(320, 1920, 1280, step=32, suffix=" px")
-        self.widgets["imgsz"].setToolTip("YOLO 推理尺寸。1280 为默认值，降低可提速。")
+        self.widgets["imgsz"] = self._spin(
+            320, 1920, default_pipeline_config().imgsz, step=32, suffix=" px"
+        )
+        self.widgets["imgsz"].setToolTip("YOLO 推理尺寸。640 为默认值，降低可提速。")
         self._add_row(form, "imgsz", "推理尺寸", self.widgets["imgsz"])
 
         self.widgets["conf"] = self._dspin(0.05, 0.95, 0.30, step=0.05, decimals=2)
@@ -75,9 +79,19 @@ class ParamsPanel(QScrollArea):
 
         return box
 
+    def _default_config_dict(self) -> dict:
+        defaults = default_pipeline_config(self._default_sport).to_dict()
+        defaults["annotate"] = False
+        return defaults
+
+    def set_default_sport(self, sport: str | None) -> None:
+        """切换「恢复默认参数」使用的运动项目默认值。"""
+        self._default_sport = normalize_sport(sport)
+
     def _build_clip(self) -> QGroupBox:
         box = QGroupBox("回合切分")
         form = QFormLayout(box)
+        default_clip = default_pipeline_config(self._default_sport).clip
 
         fields = [
             ("serve_head_seconds", "发球前额外保留", "发球开始前再多留的秒数。"),
@@ -89,7 +103,7 @@ class ParamsPanel(QScrollArea):
             ("pre_min_seconds", "前奏段最短时长", "没检测到发球时，紧邻的『准备打球』至少持续多久才并进回合。"),
         ]
         for name, label, tip in fields:
-            widget = self._dspin(0.0, 60.0, getattr(ClipParams(), name), step=0.5, decimals=1, suffix=" s")
+            widget = self._dspin(0.0, 60.0, getattr(default_clip, name), step=0.5, decimals=1, suffix=" s")
             widget.setToolTip(tip)
             self.widgets[name] = widget
             self._add_row(form, name, label, widget)
@@ -175,8 +189,7 @@ class ParamsPanel(QScrollArea):
         # 分段文件现在始终保留，旧配置里的开关不再使用。
         data.pop("save_segments", None)
         # 没写进任务配置的字段回退到默认值，避免切换视频时残留上一个视频的参数。
-        defaults = PipelineConfig().to_dict()
-        defaults["annotate"] = False
+        defaults = self._default_config_dict()
         merged = {
             **(defaults.get("clip") or {}),
             **clip,
@@ -197,6 +210,4 @@ class ParamsPanel(QScrollArea):
                 widget.blockSignals(False)
 
     def reset(self) -> None:
-        defaults = PipelineConfig().to_dict()
-        defaults["annotate"] = False
-        self.apply(defaults)
+        self.apply(self._default_config_dict())

@@ -362,6 +362,8 @@ class StartPageMixin:
     def _set_task_sport(self, sport: str) -> None:
         normalized = task_store.normalize_sport(sport)
         self._task_sport = normalized
+        if hasattr(self, "task_params"):
+            self.task_params.set_default_sport(normalized)
         self._sync_sport_combo(normalized)
         self._update_sport_ui()
 

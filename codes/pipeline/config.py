@@ -8,6 +8,15 @@ from pathlib import Path
 
 TASK_NAME = "task.json"
 
+# 羽毛球回合切分默认值覆盖：有效回合最短时长 2s、打球后保留 1.5s。
+# 乒乓球继续使用 ClipParams 的基础默认值（0.5s / 1.0s）。
+SPORT_CLIP_DEFAULTS = {
+    "badminton": {
+        "play_min_seconds": 2.0,
+        "play_tail_seconds": 1.5,
+    },
+}
+
 # 选区多边形的顶点数范围：用户可以在界面上选 4 / 5 / 6 个点。
 MIN_ROI_POINTS = 4
 MAX_ROI_POINTS = 6
@@ -17,7 +26,7 @@ MAX_ROI_POINTS = 6
 class ClipParams:
     """回合切分参数，对应 clip_video.py 顶部的常量。"""
 
-    serve_head_seconds: float = 1.0       # 发球前额外保留
+    serve_head_seconds: float = 1.5       # 发球前额外保留
     no_fire_head_seconds: float = 2.0     # 没检测到发球时，打球前保留
     play_tail_seconds: float = 1.0        # 打球后保留
     max_fire_seconds: float = 4.0         # 最大发球时长
@@ -35,7 +44,7 @@ class PipelineConfig:
     action_model: str = ""
 
     frame_interval: int = 10       # 每 N 帧取一帧
-    imgsz: int = 1280              # YOLO 推理尺寸
+    imgsz: int = 640               # YOLO 推理尺寸
     conf: float = 0.30             # 检测框置信度阈值
     device: str = "auto"           # auto / cpu / cuda:0
     vote_window: int = 7           # 帧状态滑动投票窗口
@@ -121,6 +130,15 @@ class PipelineConfig:
             problems.append(f"人物检测模型不存在: {self.detect_model}")
 
         return problems
+
+
+def default_pipeline_config(sport: str | None = None) -> PipelineConfig:
+    """按运动项目生成默认配置；sport 使用规范化后的标识。"""
+    cfg = PipelineConfig()
+    overrides = SPORT_CLIP_DEFAULTS.get(str(sport or "").strip().lower(), {})
+    for name, value in overrides.items():
+        setattr(cfg.clip, name, value)
+    return cfg
 
 
 def _looks_like_path(value: str) -> bool:

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from codes.pipeline.config import PipelineConfig
+from codes.pipeline.config import SPORT_CLIP_DEFAULTS, PipelineConfig
 from codes.pipeline.paths import (
     default_badminton_action_model,
     default_detect_model,
@@ -293,7 +293,7 @@ class SettingsPageMixin:
         badminton_head.addWidget(self.badminton_params_edit_btn)
         badminton_layout.addLayout(badminton_head)
 
-        self.badminton_params = ParamsPanel()
+        self.badminton_params = ParamsPanel(sport=SPORT_BADMINTON)
         self.badminton_params.set_editable(False)
         badminton_layout.addWidget(self.badminton_params, 1)
         self.template_tabs.addTab(badminton_tab, "羽毛球参数模板")
@@ -1086,12 +1086,19 @@ class SettingsPageMixin:
                     BADMINTON_PARAMS_KEY, self._badminton_params_committed
                 )
         else:
-            # 升级时把当前的乒乓球参数模板复制一份作为羽毛球参数模板。
-            self.badminton_params.apply(self._params_committed)
+            # 升级时把当前的乒乓球参数模板复制一份作为羽毛球参数模板；
+            # 羽毛球有独立默认值的字段使用羽毛球默认值。
+            copied = dict(self._params_committed)
+            copied["clip"] = dict(copied.get("clip") or {})
+            copied["clip"].update(SPORT_CLIP_DEFAULTS.get(SPORT_BADMINTON, {}))
+            self.badminton_params.apply(copied)
             self._badminton_params_committed = self.badminton_params.values()
             self.settings.setValue(
                 BADMINTON_PARAMS_KEY, self._badminton_params_committed
             )
+
+        if hasattr(self, "_load_train_params"):
+            self._load_train_params()
 
         # 任务列表由 _refresh_task_table() 扫描 output_root 得到，不再持久化路径。
         self.settings.remove("recent_tasks")
