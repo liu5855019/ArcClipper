@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QHeaderView,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStyle,
@@ -70,7 +71,7 @@ class TaskListPageMixin:
 
         layout.addWidget(_page_header(
             "任务列表",
-            "一个视频一条任务。双击任务进入详情，查看处理阶段、日志和产物；"
+            "一个视频一条任务。双击或右键任务进入详情，查看处理阶段、日志和产物；"
             "选中后点『删除任务』会删除整个任务文件夹。",
         ))
 
@@ -111,6 +112,10 @@ class TaskListPageMixin:
         for column in (0, 2, 3, 4, 5):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.table.itemDoubleClicked.connect(self._on_table_double_click)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(
+            self._on_task_context_menu_requested
+        )
         layout.addWidget(self.table, 1)
         return page
 
@@ -216,6 +221,21 @@ class TaskListPageMixin:
     def _on_table_double_click(self, item: QTableWidgetItem) -> None:
         task_path = self._task_path_at_row(item.row())
         if task_path:
+            self._open_task_detail(task_path)
+
+    def _on_task_context_menu_requested(self, pos) -> None:
+        index = self.table.indexAt(pos)
+        if not index.isValid():
+            return
+        row = index.row()
+        task_path = self._task_path_at_row(row)
+        if task_path is None:
+            return
+        self.table.selectRow(row)
+        menu = QMenu(self.table)
+        open_action = menu.addAction("打开")
+        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
+        if chosen is open_action:
             self._open_task_detail(task_path)
 
     def _delete_selected_task(self) -> None:

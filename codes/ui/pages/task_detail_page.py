@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -50,6 +51,7 @@ from codes.ui.core.common import (
 )
 from codes.ui.pages.task_export import TaskExportMixin
 from codes.ui.widgets.controls import (
+    _ContextMenuFilter,
     _CopyableListWidget,
     _CopyableTableWidget,
     _DoubleClickFilter,
@@ -121,9 +123,13 @@ class TaskDetailPageMixin(TaskExportMixin):
         stage_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         stage_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.stage_table.itemDoubleClicked.connect(self._on_stage_double_click)
+        self.stage_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.stage_table.customContextMenuRequested.connect(
+            self._on_stage_context_menu_requested
+        )
         stages_layout.addWidget(self.stage_table, 1)
         hint = _make_selectable(QLabel(
-            "双击阶段：人物检测 / 选区找人 / 动作分类会生成可视化图；"
+            "双击或右键阶段：人物检测 / 选区找人 / 动作分类会生成可视化图；"
             "回合分段进入分段编辑页；合成成片直接播放成片。"
         ))
         hint.setStyleSheet("color:#8c959f; font-size:11px;")
@@ -332,13 +338,22 @@ class TaskDetailPageMixin(TaskExportMixin):
                     stage.get("key"),
                     artifacts,
                     on_open=lambda r=row: self._open_stage_row(r),
+                    on_context_menu=lambda pos, r=row: self._show_stage_context_menu(
+                        r, pos
+                    ),
                 )
                 self.stage_table.setCellWidget(row, 3, cell)
                 self.stage_table.setRowHeight(row, max(28, min(cell.sizeHint().height() + 4, 116)))
         finally:
             self.stage_table.blockSignals(False)
 
-    def _build_artifact_cell(self, key, artifacts: list[Path], on_open=None) -> QWidget:
+    def _build_artifact_cell(
+        self,
+        key,
+        artifacts: list[Path],
+        on_open=None,
+        on_context_menu=None,
+    ) -> QWidget:
         """产物单元格：每个产物一行（文件名 + 大小 + 删除按钮），多了就滚动显示。"""
         if key == "segments" and artifacts:
             # 回合分段不逐个列文件，只显示分段目录本身；具体分段去「分段编辑」看。
@@ -357,6 +372,7 @@ class TaskDetailPageMixin(TaskExportMixin):
             placeholder.setStyleSheet("color:#8c959f;")
             layout.addWidget(placeholder)
             outer.addWidget(content)
+            self._install_artifact_context_menu(cell, on_context_menu)
             return cell
         for path in artifacts:
             row = QHBoxLayout()
@@ -403,7 +419,16 @@ class TaskDetailPageMixin(TaskExportMixin):
             for widget in (cell, content, *content.findChildren(QWidget)):
                 if not isinstance(widget, QPushButton):
                     widget.installEventFilter(forwarder)
+        self._install_artifact_context_menu(cell, on_context_menu)
         return cell
+
+    def _install_artifact_context_menu(self, cell: QWidget, callback) -> None:
+        """整行任意位置（含产物单元格里的子控件）右键都弹出阶段菜单。"""
+        if callback is None:
+            return
+        forwarder = _ContextMenuFilter(callback, cell)
+        for widget in (cell, *cell.findChildren(QWidget)):
+            widget.installEventFilter(forwarder)
 
     def _delete_artifact(self, path: Path, key) -> None:
         if not path.exists():
@@ -451,6 +476,40 @@ class TaskDetailPageMixin(TaskExportMixin):
 
     def _on_stage_double_click(self, item: QTableWidgetItem) -> None:
         self._open_stage_row(item.row())
+
+    def _on_stage_context_menu_requested(self, pos) -> None:
+        index = self.stage_table.indexAt(pos)
+        if not index.isValid():
+            return
+        self._show_stage_context_menu(
+            index.row(), self.stage_table.viewport().mapToGlobal(pos)
+        )
+
+    def _stage_row_can_open(self, row: int) -> bool:
+        key_item = self.stage_table.item(row, 0)
+        if key_item is None or self._detail_task_path is None:
+            return False
+        task = self._task_by_path.get(self._detail_task_path)
+        if task is None:
+            return False
+        status_item = self.stage_table.item(row, 1)
+        if status_item is not None and status_item.text() == "运行中":
+            return False
+        key = key_item.data(Qt.ItemDataRole.UserRole)
+        work = Path(self._detail_task_path).parent
+        cfg = task.get("config") or {}
+        return bool(_stage_artifacts(work, _task_stem(task), key, cfg))
+
+    def _show_stage_context_menu(self, row: int, global_pos) -> None:
+        if not (0 <= row < self.stage_table.rowCount()):
+            return
+        self.stage_table.selectRow(row)
+        menu = QMenu(self.stage_table)
+        open_action = menu.addAction("打开")
+        open_action.setEnabled(self._stage_row_can_open(row))
+        chosen = menu.exec(global_pos)
+        if chosen is open_action:
+            self._open_stage_row(row)
 
     def _open_stage_row(self, row: int) -> None:
         key_item = self.stage_table.item(row, 0)

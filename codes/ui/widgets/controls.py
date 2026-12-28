@@ -24,6 +24,20 @@ class _DoubleClickFilter(QObject):
         return False
 
 
+class _ContextMenuFilter(QObject):
+    """把产物单元格里的右键菜单请求转回阶段行。"""
+
+    def __init__(self, callback, parent=None) -> None:
+        super().__init__(parent)
+        self._callback = callback
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.ContextMenu:
+            self._callback(event.globalPos())
+            return True
+        return False
+
+
 class _ImageView(QLabel):
     """按窗口大小等比缩放显示一张图片。"""
 
