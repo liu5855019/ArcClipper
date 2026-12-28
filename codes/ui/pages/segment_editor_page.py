@@ -416,8 +416,18 @@ class SegmentEditorPageMixin:
             self._stop_segment_player()
         if not self._delete_segment_file(path):
             self._sync_segment_delete_enabled()
+            if self._segment_work is not None:
+                self._append_task_log(
+                    self._segment_work,
+                    f"删除分段失败: {detail}（{path.name}）",
+                )
             QMessageBox.warning(self, "删除失败", f"删不掉这个分段：\n{path}")
             return
+        if self._segment_work is not None:
+            self._append_task_log(
+                self._segment_work,
+                f"删除分段: {detail}（{path.name}），剩余 {len(remaining)} 段",
+            )
         self._mark_segment_stage_stale()
         self._load_segment_strip(select_path=fallback)
         if self._segment_paths:
@@ -450,6 +460,10 @@ class SegmentEditorPageMixin:
         self.segment_merge_btn.setEnabled(False)
         self._sync_segment_delete_enabled()
         self.segment_hint.setText("正在按剩余分段合成…")
+        self._append_task_log(
+            self._segment_work,
+            f"重新合成: 开始（共 {len(self._segment_paths)} 段）",
+        )
         queued = Qt.ConnectionType.QueuedConnection
         thread.done.connect(lambda out: self._merge_done(out), queued)
         thread.failed.connect(lambda message: self._merge_failed(message), queued)
@@ -457,6 +471,11 @@ class SegmentEditorPageMixin:
         thread.start()
 
     def _merge_done(self, out_path: Path) -> None:
+        if self._segment_work is not None:
+            self._append_task_log(
+                self._segment_work,
+                f"重新合成完成: {out_path}",
+            )
         task = self._task_by_path.get(self._detail_task_path) if self._detail_task_path else None
         if task is None:
             return
@@ -474,6 +493,11 @@ class SegmentEditorPageMixin:
         self._render_detail(task)
 
     def _merge_failed(self, message: str) -> None:
+        if self._segment_work is not None:
+            self._append_task_log(
+                self._segment_work,
+                f"重新合成失败: {message}",
+            )
         self.segment_hint.setText("合成失败，详见日志。")
         QMessageBox.warning(self, "合成失败", message)
 

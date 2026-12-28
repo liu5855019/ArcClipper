@@ -40,18 +40,33 @@ class TaskLogMixin:
             return _task_log_path(Path(self._detail_task_path).parent)
         return self._run_log_path()
 
+    @staticmethod
+    def _write_log_file(path: Path, text: str) -> bool:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(f"[{time.strftime('%H:%M:%S')}] {text}\n")
+        except OSError:
+            return False
+        return True
+
     def _append_log(self, text: str, write_file: bool = True) -> None:
         """界面自己产生的日志也写进任务日志文件，然后按文件内容刷新日志框。"""
         if text and write_file:
             path = self._run_log_path()
             if path is not None:
-                try:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    with path.open("a", encoding="utf-8", newline="\n") as handle:
-                        handle.write(f"[{time.strftime('%H:%M:%S')}] {text}\n")
-                except OSError:
-                    pass
+                self._write_log_file(path, text)
         self._refresh_log_view()
+
+    def _append_task_log(self, work: Path, text: str) -> None:
+        """给指定任务追加一条界面日志，不依赖当前正在运行的是哪个任务。"""
+        if not text:
+            return
+        work = Path(work)
+        if not self._write_log_file(_task_log_path(work), text):
+            return
+        if self._detail_task_path and Path(self._detail_task_path).parent == work:
+            self._sync_log_view(self._detail_task_path, work)
 
     def _refresh_log_view(self) -> None:
         """收到日志事件时刷新当前任务详情页的日志。"""
