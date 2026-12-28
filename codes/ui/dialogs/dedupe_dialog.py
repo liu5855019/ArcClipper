@@ -31,9 +31,13 @@ from codes.pipeline.export_dataset import (
     ACTION_ZH,
     DEDUPE_THRESHOLD,
     DUPLICATES_DIR,
-    RECOMMENDED_RATIOS,
-    dataset_counts,
+    dataset_sport_from_path,
     move_to_duplicates,
+)
+from codes.pipeline.task import normalize_sport
+from codes.pipeline.train_action import (
+    dataset_summary_counts,
+    recommended_ratios_for_sport,
 )
 from codes.ui.core.common import _make_selectable
 from codes.ui.dialogs.dataset_ratio import style_ratio_item
@@ -57,9 +61,13 @@ class DedupeReviewDialog(QDialog):
         action: str,
         threshold: int = DEDUPE_THRESHOLD,
         parent=None,
+        sport: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._export_dir = Path(export_dir)
+        self._sport = normalize_sport(
+            sport if sport else dataset_sport_from_path(self._export_dir)
+        )
         self._action = action
         self._folder = self._export_dir / action
         self._groups: list[list[str]] = []
@@ -229,11 +237,13 @@ class DedupeReviewDialog(QDialog):
 
     def _refresh_distribution(self) -> None:
         """去重页只显示当前分类：数量、实际比例、移走选中后的比例、推荐比例。"""
-        counts = dataset_counts(self._export_dir)
+        counts = dataset_summary_counts(self._export_dir, self._sport)
         total = sum(counts.values())
         count = counts.get(self._action, 0)
         ratio = count / total if total else 0.0
-        recommended = RECOMMENDED_RATIOS.get(self._action, 0.0)
+        recommended = recommended_ratios_for_sport(self._sport).get(
+            self._action, 0.0
+        )
         selected = len(self._selected)
         projected_total = total - selected
         projected_count = count - selected

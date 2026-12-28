@@ -44,7 +44,9 @@ from .export_dataset import (
     ACTIONS,
     IMAGE_SUFFIXES,
     RECOMMENDED_RATIOS,
+    dataset_counts,
     dataset_root,
+    dataset_sport_from_path,
 )
 from .paths import default_train_base_model
 from .task import (
@@ -116,6 +118,23 @@ def recommended_ratios_for_sport(sport: str = DEFAULT_SPORT) -> dict[str, float]
 def legacy_action_dirs_for_sport(sport: str = DEFAULT_SPORT) -> dict[str, str]:
     """返回训练读取时需要并入正式类别的旧目录映射。"""
     return dict(SPORT_LEGACY_ACTION_DIRS[normalize_sport(sport)])
+
+
+def dataset_summary_counts(
+    export_dir: str | Path, sport: str | None = None
+) -> dict[str, int]:
+    """数据集分类总览使用的分类计数。
+
+    羽毛球按训练时的 3 类汇总（发球并入打球、准备打球/捡球并入站立）；
+    乒乓球保持 5 个分类文件夹计数。未指定 sport 时按数据集路径推断。
+    """
+    export_dir = Path(export_dir)
+    resolved = normalize_sport(
+        sport if sport else dataset_sport_from_path(export_dir)
+    )
+    if resolved == SPORT_BADMINTON:
+        return dict(scan_dataset(export_dir, resolved)["counts"])
+    return dataset_counts(export_dir)
 
 
 # 分类数据增强预设：参考 run.py，使用 randaugment、受限缩放/旋转，关闭擦除和上下翻转。

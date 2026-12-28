@@ -13,11 +13,11 @@ from codes.pipeline import task as task_store
 from codes.pipeline.dataset_records import regenerate_labels_from_action
 from codes.pipeline.export_dataset import (
     CONFIDENCE_THRESHOLD,
-    dataset_counts,
     dataset_dir,
     players_export_dir,
 )
 from codes.pipeline.stage_specs import action_json_path
+from codes.pipeline.train_action import dataset_summary_counts
 from codes.ui.core.common import STATUS_COLORS, _stage_artifacts, _task_stem
 from codes.ui.dialogs.dataset_dialogs import DatasetSummaryDialog
 from codes.ui.dialogs.players_editor import PlayersEditorDialog
@@ -261,18 +261,20 @@ class TaskExportMixin:
         if dialog.is_empty():
             dialog.save_if_dirty()
             dialog.deleteLater()
-            self._show_dataset_summary(export_dir)
+            self._show_dataset_summary(export_dir, task_store.task_sport(task))
             return
         dialog.exec()
         self._refresh_export_buttons()
 
-    def _show_dataset_summary(self, export_dir: Path) -> None:
+    def _show_dataset_summary(
+        self, export_dir: Path, sport: str | None = None
+    ) -> None:
         """所有图片都已归类时，展示各类数量、实际比例与推荐比例。"""
-        if sum(dataset_counts(export_dir).values()) <= 0:
+        if sum(dataset_summary_counts(export_dir, sport).values()) <= 0:
             QMessageBox.information(
                 self, "数据集是空的", f"数据集文件夹里还没有图片：\n{export_dir}"
             )
             return
-        dialog = DatasetSummaryDialog(export_dir, self)
+        dialog = DatasetSummaryDialog(export_dir, self, sport=sport)
         dialog.exec()
         dialog.deleteLater()

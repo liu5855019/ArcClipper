@@ -289,6 +289,15 @@ def dataset_root(output_root: str | Path, sport: str = DEFAULT_SPORT) -> Path:
     return Path(output_root) / DATASET_DIR_NAMES[normalize_sport(sport)]
 
 
+def dataset_sport_from_path(export_dir: str | Path) -> str:
+    """从数据集路径中的导出根目录名推断运动项目；旧版 datasets 默认乒乓球。"""
+    parts = {part.lower() for part in Path(export_dir).parts}
+    for sport, folder_name in DATASET_DIR_NAMES.items():
+        if folder_name.lower() in parts:
+            return sport
+    return DEFAULT_SPORT
+
+
 def dataset_dir(
     output_root: str | Path,
     name: str,

@@ -25,11 +25,16 @@ from codes.pipeline.export_dataset import (
     ACTION_ZH,
     DEDUPE_THRESHOLD,
     DUPLICATES_DIR,
-    RECOMMENDED_RATIOS,
     TODO_DIR,
     action_label,
-    dataset_counts,
+    dataset_sport_from_path,
     todo_image_count,
+)
+from codes.pipeline.task import SPORT_BADMINTON, normalize_sport
+from codes.pipeline.train_action import (
+    actions_for_sport,
+    dataset_summary_counts,
+    recommended_ratios_for_sport,
 )
 from codes.ui.core.common import _make_selectable
 from codes.ui.dialogs.dataset_ratio import RATIO_GAP, style_ratio_item
@@ -41,9 +46,17 @@ from codes.ui.widgets.controls import _CopyableTableWidget
 class DatasetSummaryDialog(QDialog):
     """数据集全部分类后的分布统计；可按分类浏览/编辑或打开去重预览。"""
 
-    def __init__(self, export_dir: Path, parent=None) -> None:
+    def __init__(
+        self,
+        export_dir: Path,
+        parent=None,
+        sport: str | None = None,
+    ) -> None:
         super().__init__(parent)
         self._export_dir = Path(export_dir)
+        self._sport = normalize_sport(
+            sport if sport else dataset_sport_from_path(self._export_dir)
+        )
 
         self.setWindowTitle("数据集分类总览")
         self.resize(800, 500)
@@ -100,19 +113,28 @@ class DatasetSummaryDialog(QDialog):
         self._refresh()
 
     def _refresh(self) -> None:
-        counts = dataset_counts(self._export_dir)
+        actions = actions_for_sport(self._sport)
+        counts = dataset_summary_counts(self._export_dir, self._sport)
+        recommended_ratios = recommended_ratios_for_sport(self._sport)
         todo_count = todo_image_count(self._export_dir)
-        total = sum(counts.values())
+        total = sum(int(counts.get(action, 0) or 0) for action in actions)
+        merge_note = ""
+        if self._sport == SPORT_BADMINTON:
+            merge_note = (
+                "按羽毛球训练 3 类统计（发球并入打球，准备打球/捡球并入站立）；"
+            )
         self.tip.setText(
-            f"共 {total} 张；todo 未分类 {todo_count} 张（不计入合计和比例）；"
+            f"{merge_note}共 {total} 张；todo 未分类 {todo_count} 张"
+            f"（不计入合计和比例）；"
             f"实际比例高于推荐 {RATIO_GAP:.0%} 以上标红，"
             f"低于推荐 {RATIO_GAP:.0%} 以上标蓝，差值在 {RATIO_GAP:.0%} 内标绿。"
         )
         table = self.table
-        table.setRowCount(len(counts) + 2)
-        for row, (action, count) in enumerate(counts.items()):
+        table.setRowCount(len(actions) + 2)
+        for row, action in enumerate(actions):
+            count = int(counts.get(action, 0) or 0)
             ratio = count / total if total else 0.0
-            recommended = RECOMMENDED_RATIOS.get(action, 0.0)
+            recommended = recommended_ratios.get(action, 0.0)
             values = [
                 action_label(action),
                 str(count),
@@ -129,8 +151,8 @@ class DatasetSummaryDialog(QDialog):
                     style_ratio_item(item, ratio, recommended)
                 table.setItem(row, column, item)
 
-            actions = QWidget()
-            actions_layout = QHBoxLayout(actions)
+            action_widget = QWidget()
+            actions_layout = QHBoxLayout(action_widget)
             actions_layout.setContentsMargins(0, 0, 0, 0)
             actions_layout.setSpacing(6)
             browse_btn = QPushButton("浏览")
@@ -149,9 +171,9 @@ class DatasetSummaryDialog(QDialog):
                 lambda _=False, a=action: self._review_dedupe(a)
             )
             actions_layout.addWidget(dedupe_btn)
-            table.setCellWidget(row, 4, actions)
+            table.setCellWidget(row, 4, action_widget)
 
-        todo_row = len(counts)
+        todo_row = len(actions)
         for column, text in enumerate(
             [action_label(TODO_DIR), str(todo_count), "—", "—"]
         ):
@@ -174,7 +196,7 @@ class DatasetSummaryDialog(QDialog):
         todo_layout.addWidget(todo_browse_btn)
         table.setCellWidget(todo_row, 4, todo_actions)
 
-        total_row = len(counts) + 1
+        total_row = len(actions) + 1
         for column, text in enumerate(["合计", str(total), "100%", "", ""]):
             item = QTableWidgetItem(text)
             font = item.font()
@@ -194,7 +216,11 @@ class DatasetSummaryDialog(QDialog):
 
     def _review_dedupe(self, action: str) -> None:
         dialog = DedupeReviewDialog(
-            self._export_dir, action, self.threshold.value(), self
+            self._export_dir,
+            action,
+            self.threshold.value(),
+            self,
+            sport=self._sport,
         )
         dialog.exec()
         moved = dialog.moved_count
