@@ -45,7 +45,7 @@ class DatasetSummaryDialog(QDialog):
         super().__init__(parent)
         self._export_dir = Path(export_dir)
 
-        self.setWindowTitle("数据集已全部分类")
+        self.setWindowTitle("数据集分类总览")
         self.resize(800, 500)
         layout = QVBoxLayout(self)
 
