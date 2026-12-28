@@ -3,9 +3,17 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QEventLoop,
+    QObject,
+    Qt,
+    QUrl,
+)
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -29,6 +37,37 @@ from codes.ui.core.common import _make_selectable, _segment_files, _task_stem
 from codes.ui.widgets.controls import _MergeThread
 
 _SEGMENT_VOLUME_DEFAULT = 80
+
+
+class _SegmentWheelScroller(QObject):
+    """分段横条：把鼠标滚轮转换成横向滚动。"""
+
+    def __init__(self, scroll_area: QScrollArea, parent=None) -> None:
+        super().__init__(parent)
+        self._scroll_area = scroll_area
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() != QEvent.Type.Wheel:
+            return False
+        pixel = event.pixelDelta()
+        angle = event.angleDelta()
+        if not pixel.isNull():
+            if pixel.y():
+                amount = -pixel.y()
+            else:
+                amount = pixel.x()
+        elif angle.y():
+            amount = -round(angle.y() / 120 * 200)
+        elif angle.x():
+            amount = round(angle.x() / 120 * 200)
+        else:
+            return False
+        if amount == 0:
+            return False
+        bar = self._scroll_area.horizontalScrollBar()
+        bar.setValue(bar.value() + amount)
+        event.accept()
+        return True
 
 
 class SegmentEditorPageMixin:
@@ -78,7 +117,8 @@ class SegmentEditorPageMixin:
         controls.addWidget(self.segment_continuous_checkbox)
         self.segment_slider = QSlider(Qt.Orientation.Horizontal)
         self.segment_slider.setRange(0, 0)
-        self.segment_slider.sliderMoved.connect(self._on_segment_slider_moved)
+        self._segment_slider_syncing = False
+        self.segment_slider.valueChanged.connect(self._on_segment_slider_value_changed)
         controls.addWidget(self.segment_slider, 1)
         self.segment_time_label = _make_selectable(QLabel("0:00.0 / 0:00.0"))
         self.segment_time_label.setStyleSheet("color:#6e7781;")
@@ -113,6 +153,10 @@ class SegmentEditorPageMixin:
         self.segment_strip_layout.setSpacing(8)
         self.segment_strip_layout.addStretch(1)
         self.segment_scroll.setWidget(self.segment_strip)
+        self.segment_wheel_scroller = _SegmentWheelScroller(self.segment_scroll, self)
+        self.segment_scroll.installEventFilter(self.segment_wheel_scroller)
+        self.segment_scroll.viewport().installEventFilter(self.segment_wheel_scroller)
+        self.segment_strip.installEventFilter(self.segment_wheel_scroller)
         listing_layout.addWidget(self.segment_scroll)
         layout.addWidget(listing)
 
@@ -153,7 +197,11 @@ class SegmentEditorPageMixin:
         self.segment_play_btn.setFocus(Qt.FocusReason.OtherFocusReason)
         self._update_actions()
 
-    def _load_segment_strip(self, autoplay_first: bool = False) -> None:
+    def _load_segment_strip(
+        self,
+        autoplay_first: bool = False,
+        select_path: Path | None = None,
+    ) -> None:
         while self.segment_strip_layout.count():
             item = self.segment_strip_layout.takeAt(0)
             widget = item.widget()
@@ -169,7 +217,7 @@ class SegmentEditorPageMixin:
             self.segment_strip_layout.addWidget(empty)
             self.segment_strip_layout.addStretch(1)
             self._segment_selected = None
-            self.segment_delete_btn.setEnabled(False)
+            self._sync_segment_delete_enabled()
             self.segment_merge_btn.setEnabled(False)
             self._stop_segment_player()
             return
@@ -180,26 +228,40 @@ class SegmentEditorPageMixin:
             button.setCheckable(True)
             button.setMinimumWidth(188)
             button.setFixedHeight(68)
+            button.installEventFilter(self.segment_wheel_scroller)
             button.clicked.connect(lambda _=False, p=path: self._select_segment(p))
             self.segment_strip_layout.addWidget(button)
             self._segment_buttons.append(button)
         self.segment_strip_layout.addStretch(1)
         self.segment_merge_btn.setEnabled(True)
-        self._select_segment(self._segment_paths[0], autoplay=autoplay_first)
+        target = select_path if select_path in self._segment_paths else self._segment_paths[0]
+        self._select_segment(target, autoplay=autoplay_first)
 
     def _select_segment(self, path: Path, autoplay: bool = True) -> None:
-        self._segment_selected = Path(path)
+        path = Path(path)
+        self._segment_selected = path
+        selected_button = None
         for button, candidate in zip(self._segment_buttons, self._segment_paths):
-            button.setChecked(candidate == path)
-        self.segment_delete_btn.setEnabled(path.is_file())
-        if autoplay:
+            checked = candidate == path
+            button.setChecked(checked)
+            if checked:
+                selected_button = button
+        if selected_button is not None:
+            self.segment_scroll.ensureWidgetVisible(selected_button, 16, 0)
+        self._sync_segment_delete_enabled()
+        source = self.segment_player.source().toLocalFile()
+        if autoplay or not source or Path(source) != path:
             self.segment_player.setSource(QUrl.fromLocalFile(str(path)))
-            self.segment_player.play()
+            if autoplay:
+                self.segment_player.play()
 
     def _toggle_segment_play(self) -> None:
         if not self.segment_player.source().toLocalFile():
             if self._segment_paths:
-                self._select_segment(self._segment_paths[0])
+                target = self._segment_selected
+                if target is None or target not in self._segment_paths:
+                    target = self._segment_paths[0]
+                self._select_segment(target)
             return
         if self.segment_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.segment_player.pause()
@@ -214,20 +276,49 @@ class SegmentEditorPageMixin:
     def _on_segment_delete_shortcut(self) -> None:
         if self.stack.currentIndex() != 1 or self.tasks_stack.currentIndex() != 2:
             return
-        if self._segment_selected is None or not self._segment_selected.is_file():
+        if not self._can_delete_selected_segment():
             return
         self._delete_selected_segment()
 
-    def _on_segment_slider_moved(self, value: int) -> None:
+    def _can_delete_selected_segment(self) -> bool:
+        return (
+            self._segment_selected is not None
+            and self._segment_selected.is_file()
+            and self._merge_thread is None
+            and not self.worker.is_running()
+        )
+
+    def _sync_segment_delete_enabled(self) -> None:
+        self.segment_delete_btn.setEnabled(self._can_delete_selected_segment())
+
+    def _on_segment_slider_value_changed(self, value: int) -> None:
+        if self._segment_slider_syncing:
+            return
         self.segment_player.setPosition(int(value))
+        self._update_segment_time(position_ms=int(value))
 
     def _on_segment_position(self, value: int) -> None:
         if not self.segment_slider.isSliderDown():
-            self.segment_slider.setValue(int(value))
+            self._segment_slider_syncing = True
+            try:
+                self.segment_slider.setValue(int(value))
+            finally:
+                self._segment_slider_syncing = False
         self._update_segment_time()
 
     def _on_segment_duration(self, value: int) -> None:
-        self.segment_slider.setRange(0, int(value))
+        duration = max(0, int(value))
+        self._segment_slider_syncing = True
+        try:
+            self.segment_slider.setRange(0, duration)
+            if duration > 0:
+                self.segment_slider.setSingleStep(max(100, duration // 200))
+                self.segment_slider.setPageStep(max(1000, duration // 20))
+            else:
+                self.segment_slider.setSingleStep(1)
+                self.segment_slider.setPageStep(10)
+        finally:
+            self._segment_slider_syncing = False
         self._update_segment_time()
 
     def _on_segment_state(self, state) -> None:
@@ -250,8 +341,10 @@ class SegmentEditorPageMixin:
             return
         self._select_segment(self._segment_paths[index + 1], autoplay=True)
 
-    def _update_segment_time(self) -> None:
-        position = self.segment_player.position() / 1000.0
+    def _update_segment_time(self, position_ms: int | None = None) -> None:
+        if position_ms is None:
+            position_ms = self.segment_player.position()
+        position = position_ms / 1000.0
         duration = self.segment_player.duration() / 1000.0
         self.segment_time_label.setText(f"{_fmt_seconds(position)} / {_fmt_seconds(duration)}")
 
@@ -264,7 +357,12 @@ class SegmentEditorPageMixin:
         self.segment_player.stop()
         self.segment_player.setSource(QUrl())
         self.segment_play_btn.setText("播放")
-        self.segment_slider.setRange(0, 0)
+        self._segment_slider_syncing = True
+        try:
+            self.segment_slider.setRange(0, 0)
+            self.segment_slider.setValue(0)
+        finally:
+            self._segment_slider_syncing = False
         self._update_segment_time()
 
     def _close_segment_editor(self) -> None:
@@ -276,13 +374,16 @@ class SegmentEditorPageMixin:
         self._update_actions()
 
     def _delete_selected_segment(self) -> None:
+        if not self._can_delete_selected_segment():
+            return
         path = self._segment_selected
-        if path is None or not path.is_file():
+        if path is None:
             return
         index = (
             self._segment_paths.index(path) + 1
             if path in self._segment_paths else 0
         )
+        position = max(0, index - 1)
         span = segment_span(path)
         if index:
             label = f"第 {index} 段"
@@ -306,14 +407,35 @@ class SegmentEditorPageMixin:
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        remaining = [candidate for candidate in self._segment_paths if candidate != path]
+        fallback = (
+            remaining[min(position, len(remaining) - 1)]
+            if remaining else None
+        )
         if Path(self.segment_player.source().toLocalFile()) == path:
             self._stop_segment_player()
-        if not delete_segment(path):
+        if not self._delete_segment_file(path):
+            self._sync_segment_delete_enabled()
             QMessageBox.warning(self, "删除失败", f"删不掉这个分段：\n{path}")
             return
         self._mark_segment_stage_stale()
-        self._load_segment_strip()
-        self.segment_hint.setText("已删除分段，点「重新合成」把成片更新为剩余分段。")
+        self._load_segment_strip(select_path=fallback)
+        if self._segment_paths:
+            self.segment_hint.setText("已删除分段，点「重新合成」把成片更新为剩余分段。")
+        else:
+            self.segment_hint.setText("分段已全部删除，可返回任务详情重跑「回合分段」。")
+
+    def _delete_segment_file(self, path: Path) -> bool:
+        """删除分段文件；播放器刚释放文件时 Windows 可能短暂占用，稍等重试。"""
+        if delete_segment(path) or not path.exists():
+            return True
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            time.sleep(0.025)
+            if delete_segment(path) or not path.exists():
+                return True
+        return False
 
     def _remerge_segments(self) -> None:
         if self._segment_work is None or self._detail_task_path is None or self._merge_thread is not None:
@@ -326,6 +448,7 @@ class SegmentEditorPageMixin:
         thread = _MergeThread(self._segment_work, merged, self)
         self._merge_thread = thread
         self.segment_merge_btn.setEnabled(False)
+        self._sync_segment_delete_enabled()
         self.segment_hint.setText("正在按剩余分段合成…")
         queued = Qt.ConnectionType.QueuedConnection
         thread.done.connect(lambda out: self._merge_done(out), queued)
@@ -357,7 +480,10 @@ class SegmentEditorPageMixin:
     def _merge_finished(self, thread: _MergeThread) -> None:
         if thread is self._merge_thread:
             self._merge_thread = None
-            self.segment_merge_btn.setEnabled(bool(self._segment_paths))
+            self.segment_merge_btn.setEnabled(
+                bool(self._segment_paths) and not self.worker.is_running()
+            )
+            self._sync_segment_delete_enabled()
         thread.deleteLater()
 
     def _mark_segment_stage_stale(self) -> None:
