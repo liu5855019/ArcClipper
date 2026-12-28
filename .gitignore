@@ -9,6 +9,7 @@ settings.json
 runs/
 cache/
 test/
+models/
 
 __pycache__
 .ruff_cache
