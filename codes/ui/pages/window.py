@@ -78,6 +78,11 @@ class MainWindow(StartPageMixin, TasksPageMixin, TrainPageMixin, SettingsPageMix
         self._load_settings()
         self._refresh_env()
         self._refresh_task_table()
+        # 启动后在后台检查一次乒乓球/羽毛球动作模型，不阻塞窗口显示。
+        self._model_check_timer = QTimer(self)
+        self._model_check_timer.setSingleShot(True)
+        self._model_check_timer.timeout.connect(self._auto_check_models)
+        self._model_check_timer.start(0)
 
     # ==================================================================
     # 界面搭建
@@ -246,6 +251,10 @@ class MainWindow(StartPageMixin, TasksPageMixin, TrainPageMixin, SettingsPageMix
         if self._export_thread is not None and self._export_thread.isRunning():
             self._export_thread.requestInterruption()
             self._export_thread.wait(5000)
+        timer = getattr(self, "_model_check_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._stop_model_tasks()
         self.segment_player.stop()
         self._mark_current_cancelled()
         self._persist_config_draft()

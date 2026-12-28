@@ -99,10 +99,10 @@ def check_environment(
         problems.append("找不到 ffprobe（读取视频信息需要它）")
     if not action.is_file():
         problems.append(f"乒乓球动作预测模型不存在: {action}")
+    if not badminton.is_file():
+        problems.append(f"羽毛球动作预测模型不存在: {badminton}")
     if not detect.is_file():
         warnings.append(f"人物检测模型不存在: {detect}（首次运行会尝试自动下载）")
-    if not badminton.is_file():
-        warnings.append(f"羽毛球动作预测模型不存在: {badminton}")
 
     result: dict = {
         "ffmpeg": {"ok": bool(ffmpeg), "path": ffmpeg},

@@ -9,6 +9,8 @@ from codes.ui.widgets.controls import (
     _FindDuplicatesThread,
     _ImageView,
     _MergeThread,
+    _ModelCheckThread,
+    _ModelDownloadThread,
     _PreviewThread,
 )
 
@@ -21,5 +23,7 @@ __all__ = [
     "_FindDuplicatesThread",
     "_ImageView",
     "_MergeThread",
+    "_ModelCheckThread",
+    "_ModelDownloadThread",
     "_PreviewThread",
 ]

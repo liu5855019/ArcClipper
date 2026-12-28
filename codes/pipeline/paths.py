@@ -38,12 +38,37 @@ def default_output_root() -> Path:
     return project_root() / "output"
 
 
+def user_model_dir() -> Path:
+    """可写模型目录：源码运行是项目根/models，打包后是 exe 同级/models。"""
+    return project_root() / "models"
+
+
+def _writable_model_path(filename: str, fallback: str) -> Path:
+    name = str(filename or "").strip().replace("\\", "/").rsplit("/", 1)[-1]
+    if not name or name in {".", ".."}:
+        name = fallback
+    return user_model_dir() / name
+
+
+def writable_tt_action_model(filename: str = "") -> Path:
+    """可写的乒乓球动作预测模型路径：保留 assets 文件名，直接放在 models 目录。"""
+    return _writable_model_path(filename, "tt_action.pt")
+
+
+def writable_badminton_action_model(filename: str = "") -> Path:
+    """可写的羽毛球动作预测模型路径：保留 assets 文件名，直接放在 models 目录。"""
+    return _writable_model_path(filename, "badminton_action.pt")
+
+
 def default_detect_model() -> Path:
     return default_model_dir() / "yolo26n.pt"
 
 
 def default_tt_action_model() -> Path:
-    """乒乓球动作预测模型。"""
+    """乒乓球动作预测模型：优先使用可写目录里的模型，否则回退内置模型。"""
+    writable = writable_tt_action_model()
+    if writable.is_file():
+        return writable
     return default_model_dir() / "tt_action.pt"
 
 

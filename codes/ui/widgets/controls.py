@@ -240,6 +240,55 @@ class _FindDuplicatesThread(QThread):
             self.done.emit(groups)
 
 
+class _ModelCheckThread(QThread):
+    """在后台读取 dm-assets 里最新的动作模型信息。"""
+
+    ready = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, kind: str, parent=None) -> None:
+        super().__init__(parent)
+        self._kind = kind
+
+    def run(self) -> None:
+        try:
+            from codes.ui.core.model_update import fetch_latest_remote_model
+
+            remote = fetch_latest_remote_model(self._kind)
+        except Exception as exc:  # noqa: BLE001 - 通过信号把原因交回界面
+            self.failed.emit(str(exc) or type(exc).__name__)
+        else:
+            self.ready.emit(remote)
+
+
+class _ModelDownloadThread(QThread):
+    """在后台下载并校验动作模型；中断请求在数据块之间生效。"""
+
+    progress = Signal(int, int)
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, remote: dict, dest: Path, parent=None) -> None:
+        super().__init__(parent)
+        self._remote = dict(remote)
+        self._dest = Path(dest)
+
+    def run(self) -> None:
+        try:
+            from codes.ui.core.model_update import download_model
+
+            path = download_model(
+                self._remote,
+                self._dest,
+                progress=self.progress.emit,
+                cancelled=self.isInterruptionRequested,
+            )
+        except Exception as exc:  # noqa: BLE001 - 通过信号把原因交回界面
+            self.failed.emit(str(exc) or type(exc).__name__)
+        else:
+            self.done.emit(path)
+
+
 class _MergeThread(QThread):
     """在后台把剩余分段拼成成片，避免合成大文件时界面卡死。"""
 

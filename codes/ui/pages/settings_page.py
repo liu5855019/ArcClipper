@@ -30,10 +30,14 @@ from codes.pipeline.paths import (
     default_output_root,
     default_tt_action_model,
     project_root,
+    writable_badminton_action_model,
+    writable_tt_action_model,
 )
 from codes.pipeline.selfcheck import check_environment
 from codes.pipeline.task import SPORT_BADMINTON, normalize_sport
 from codes.ui.core.common import _page_header
+from codes.ui.core.model_update import MODEL_LABELS, model_matches_remote
+from codes.ui.widgets.controls import _ModelCheckThread, _ModelDownloadThread
 from codes.ui.widgets.params_panel import ParamsPanel
 
 # 输出根目录在 settings.json 里的键名。
@@ -77,6 +81,21 @@ class SettingsPageMixin:
         self._tt_action_model_value = str(default_tt_action_model())
         self._badminton_action_model_value = str(default_badminton_action_model())
         self._paths_editing = False
+        self._model_update_states = {
+            kind: {
+                "check_thread": None,
+                "download_thread": None,
+                "remote": None,
+                "up_to_date": None,
+                "error": "",
+                "error_kind": "",
+                "checking": False,
+                "downloading": False,
+                "progress": (0, 0),
+                "pending_download": False,
+            }
+            for kind in ("tt", "badminton")
+        }
 
         self.template_tabs = QTabWidget()
 
@@ -145,25 +164,51 @@ class SettingsPageMixin:
         self.tt_action_model_btn.clicked.connect(
             lambda: self._choose_model_file("tt")
         )
+        self.tt_action_model_update_btn = QPushButton("检查更新")
+        self.tt_action_model_update_btn.setAutoDefault(False)
+        self.tt_action_model_update_btn.clicked.connect(
+            lambda _checked=False: self._on_model_update_clicked("tt")
+        )
         add_path_row(
             2, "乒乓球动作预测模型", self.tt_action_model_edit,
             self.tt_action_model_btn,
-            "用于乒乓球动作预测的分类模型文件（默认 models/tt_action.pt）。",
+            "用于乒乓球动作预测的分类模型文件（默认 models/tt_action.pt；"
+            "可检查更新并下载到 models/ 目录，保留仓库原文件名）。",
         )
+        grid.addWidget(self.tt_action_model_update_btn, 2, 3)
 
         self.badminton_action_model_edit = QLineEdit()
         self.badminton_action_model_btn = QPushButton()
         self.badminton_action_model_btn.clicked.connect(
             lambda: self._choose_model_file("badminton")
         )
+        self.badminton_action_model_update_btn = QPushButton("检查更新")
+        self.badminton_action_model_update_btn.setAutoDefault(False)
+        self.badminton_action_model_update_btn.clicked.connect(
+            lambda _checked=False: self._on_model_update_clicked("badminton")
+        )
         add_path_row(
             3, "羽毛球动作预测模型", self.badminton_action_model_edit,
             self.badminton_action_model_btn,
             "用于羽毛球动作预测的分类模型文件"
-            "（默认 models/badminton_action.pt）。",
+            "（默认 models/badminton_action.pt；可检查更新并下载到 models/ "
+            "目录，保留仓库原文件名）。",
         )
+        grid.addWidget(self.badminton_action_model_update_btn, 3, 3)
 
         paths_layout.addLayout(grid)
+
+        self.tt_model_status = QLabel("")
+        self.tt_model_status.setStyleSheet("color:#8c959f; font-size:11px;")
+        self.tt_model_status.setWordWrap(True)
+        paths_layout.addWidget(self.tt_model_status)
+
+        self.badminton_model_status = QLabel("")
+        self.badminton_model_status.setStyleSheet(
+            "color:#8c959f; font-size:11px;"
+        )
+        self.badminton_model_status.setWordWrap(True)
+        paths_layout.addWidget(self.badminton_model_status)
 
         self.out_root_hint = QLabel("")
         self.out_root_hint.setStyleSheet("color:#8c959f; font-size:11px;")
@@ -343,6 +388,7 @@ class SettingsPageMixin:
             if self._paths_editing else "只读"
         )
         self._update_out_root_hint()
+        self._update_all_model_ui()
 
     def _cancel_paths_editing(self) -> None:
         if not self._paths_editing:
@@ -378,6 +424,8 @@ class SettingsPageMixin:
             default_badminton_action_model(),
         )
         old_root = self._out_root()
+        old_tt_action = self._tt_action_model()
+        old_badminton = self._badminton_action_model()
 
         self.settings.setValue(OUTPUT_ROOT_KEY, str(root))
         self.settings.setValue(DETECT_MODEL_KEY, str(detect))
@@ -389,6 +437,10 @@ class SettingsPageMixin:
         self._detect_model_value = str(detect)
         self._tt_action_model_value = str(tt_action)
         self._badminton_action_model_value = str(badminton)
+        if old_tt_action != self._tt_action_model_value:
+            self._refresh_model_match("tt")
+        if old_badminton != self._badminton_action_model_value:
+            self._refresh_model_match("badminton")
         self.out_root_edit.setText(self._out_root_value)
         self.detect_model_edit.setText(self._detect_model_value)
         self.tt_action_model_edit.setText(self._tt_action_model_value)
@@ -430,6 +482,314 @@ class SettingsPageMixin:
         )
         if path:
             edit.setText(path)
+
+    # ==================================================================
+    # 动作预测模型：启动检查 / 下载更新
+    # ==================================================================
+    def _model_state(self, kind: str) -> dict:
+        return self._model_update_states[kind]
+
+    def _model_widgets(self, kind: str):
+        if kind == "tt":
+            return (
+                getattr(self, "tt_action_model_update_btn", None),
+                getattr(self, "tt_model_status", None),
+            )
+        return (
+            getattr(self, "badminton_action_model_update_btn", None),
+            getattr(self, "badminton_model_status", None),
+        )
+
+    def _model_current_path(self, kind: str) -> str:
+        if kind == "tt":
+            return self._tt_action_model()
+        return self._badminton_action_model()
+
+    def _model_settings_key(self, kind: str) -> str:
+        if kind == "tt":
+            return TT_ACTION_MODEL_KEY
+        return BADMINTON_ACTION_MODEL_KEY
+
+    def _set_model_current_path(self, kind: str, path: Path) -> bool:
+        text = str(path)
+        if kind == "tt":
+            self._tt_action_model_value = text
+            self.tt_action_model_edit.setText(text)
+        else:
+            self._badminton_action_model_value = text
+            self.badminton_action_model_edit.setText(text)
+        self.settings.setValue(self._model_settings_key(kind), text)
+        return self.settings.sync()
+
+    def _model_download_destination(self, kind: str) -> Path:
+        remote = self._model_state(kind)["remote"] or {}
+        name = str(remote.get("name") or "")
+        if kind == "tt":
+            return writable_tt_action_model(name)
+        return writable_badminton_action_model(name)
+
+    def _model_local_exists(self, kind: str) -> bool:
+        try:
+            return Path(self._model_current_path(kind)).is_file()
+        except OSError:
+            return False
+
+    def _refresh_model_match(self, kind: str) -> None:
+        state = self._model_state(kind)
+        if state["remote"] is None:
+            state["up_to_date"] = None
+            return
+        state["up_to_date"] = model_matches_remote(
+            self._model_current_path(kind), state["remote"]
+        )
+
+    def _format_remote_label(self, kind: str) -> str:
+        remote = self._model_state(kind)["remote"]
+        if not remote:
+            return ""
+        name = str(remote.get("name") or "最新模型")
+        date = str(remote.get("date") or "")
+        return f"{name}（{date}）" if date else name
+
+    def _update_all_model_ui(self) -> None:
+        for kind in ("tt", "badminton"):
+            self._update_model_ui(kind)
+
+    def _update_model_ui(self, kind: str) -> None:
+        btn, status = self._model_widgets(kind)
+        if btn is None or status is None:
+            return
+        state = self._model_state(kind)
+        label = MODEL_LABELS.get(kind, "动作预测模型")
+        local_exists = self._model_local_exists(kind)
+        remote_label = self._format_remote_label(kind)
+        error = state["error"]
+        failed = "下载失败" if state["error_kind"] == "download" else "检查更新失败"
+        status.setStyleSheet(
+            "color:#cf222e; font-size:11px;"
+            if error else "color:#8c959f; font-size:11px;"
+        )
+        if state["downloading"]:
+            received, total = state["progress"]
+            btn.setText("更新中…" if local_exists else "下载中…")
+            btn.setEnabled(False)
+            btn.setToolTip("正在下载模型…")
+            if total > 0:
+                amount = f"{min(100, int(received * 100 / total))}%"
+            elif received > 0:
+                amount = f"{received / (1024 * 1024):.1f} MB"
+            else:
+                amount = "0%"
+            status.setText(f"正在下载 {remote_label or '模型'}：{amount}")
+            return
+        if state["checking"]:
+            btn.setText("下载" if not local_exists else "检查更新")
+            btn.setEnabled(False)
+            btn.setToolTip(f"正在检查{label}…")
+            status.setText(f"正在检查{label}…")
+            return
+        remote = state["remote"]
+        if not local_exists:
+            btn.setText("下载")
+            if remote is not None:
+                btn.setToolTip(f"本地没有模型，点击下载 {remote_label}。")
+            else:
+                btn.setToolTip(f"本地没有{label}，点击下载最新版本。")
+            if error:
+                status.setText(f"本地没有模型；{failed}：{error}")
+            elif remote is not None:
+                status.setText(
+                    f"本地没有{label}，可下载最新版本：{remote_label}"
+                )
+            else:
+                status.setText(f"本地没有{label}，点击「下载」获取。")
+        elif remote is not None and state["up_to_date"] is False:
+            btn.setText("更新")
+            btn.setToolTip(f"发现新版本 {remote_label}，点击下载并切换。")
+            if error:
+                status.setText(f"{failed}：{error}（可点击「更新」重试）")
+            else:
+                current = Path(self._model_current_path(kind)).name
+                status.setText(f"发现新版本：{remote_label}（当前：{current}）")
+        elif remote is not None and state["up_to_date"] and not error:
+            btn.setText("已最新")
+            btn.setToolTip("当前已是最新版本，点击可重新检查更新。")
+            status.setText(f"{label}已是最新：{remote_label}")
+        else:
+            btn.setText("检查更新")
+            btn.setToolTip(f"从 GitHub 检查{label}的最新版本。")
+            if error:
+                status.setText(f"{failed}：{error}")
+            elif remote is not None:
+                status.setText(f"最新版本：{remote_label}")
+            else:
+                status.setText("尚未检查更新")
+        if self._paths_editing:
+            btn.setEnabled(False)
+            btn.setToolTip("正在编辑路径，先保存或取消后再下载/更新模型。")
+        else:
+            btn.setEnabled(True)
+
+    def _auto_check_models(self) -> None:
+        """启动时在后台检查一次远程最新模型；不阻塞界面。"""
+        for kind in ("tt", "badminton"):
+            self._auto_check_model(kind)
+
+    def _auto_check_model(self, kind: str) -> None:
+        state = self._model_state(kind)
+        if state["checking"] or state["downloading"]:
+            return
+        self._start_model_check(kind)
+
+    def _start_model_check(self, kind: str) -> None:
+        state = self._model_state(kind)
+        if state["checking"] or state["downloading"]:
+            return
+        thread = _ModelCheckThread(kind, self)
+        thread.ready.connect(
+            lambda remote, k=kind: self._on_model_check_ready(k, remote)
+        )
+        thread.failed.connect(
+            lambda message, k=kind: self._on_model_check_failed(k, message)
+        )
+        thread.finished.connect(
+            lambda t=thread, k=kind: self._on_model_check_thread_finished(k, t)
+        )
+        state["check_thread"] = thread
+        state["checking"] = True
+        state["error"] = ""
+        state["error_kind"] = ""
+        self._update_model_ui(kind)
+        thread.start()
+
+    def _on_model_check_thread_finished(self, kind: str, thread) -> None:
+        state = self._model_state(kind)
+        if state["check_thread"] is thread:
+            state["check_thread"] = None
+        thread.deleteLater()
+
+    def _on_model_check_ready(self, kind: str, remote) -> None:
+        state = self._model_state(kind)
+        state["checking"] = False
+        state["remote"] = remote if isinstance(remote, dict) else None
+        state["error"] = ""
+        state["error_kind"] = ""
+        self._refresh_model_match(kind)
+        self._update_model_ui(kind)
+        if state["pending_download"]:
+            state["pending_download"] = False
+            if state["remote"] is not None:
+                self._start_model_download(kind, state["remote"])
+
+    def _on_model_check_failed(self, kind: str, message: str) -> None:
+        state = self._model_state(kind)
+        state["checking"] = False
+        state["error"] = str(message or "检查更新失败")
+        state["error_kind"] = "check"
+        state["pending_download"] = False
+        self._update_model_ui(kind)
+
+    def _on_model_update_clicked(self, kind: str) -> None:
+        if self._paths_editing:
+            return
+        state = self._model_state(kind)
+        if state["checking"] or state["downloading"]:
+            return
+        if self.worker.is_running() or self.is_training_running():
+            QMessageBox.information(
+                self, "模型正在使用",
+                "还有任务或训练正在运行，完成或取消后再下载/更新模型。",
+            )
+            return
+        local_exists = self._model_local_exists(kind)
+        remote = state["remote"]
+        if local_exists and remote is not None and state["up_to_date"] is False:
+            self._start_model_download(kind, remote)
+            return
+        if not local_exists:
+            if remote is not None:
+                self._start_model_download(kind, remote)
+            else:
+                state["pending_download"] = True
+                self._start_model_check(kind)
+            return
+        self._start_model_check(kind)
+
+    def _start_model_download(self, kind: str, remote: dict) -> None:
+        state = self._model_state(kind)
+        if state["checking"] or state["downloading"]:
+            return
+        dest = self._model_download_destination(kind)
+        thread = _ModelDownloadThread(remote, dest, self)
+        thread.progress.connect(
+            lambda received, total, k=kind: self._on_model_download_progress(
+                k, received, total
+            )
+        )
+        thread.done.connect(
+            lambda path, k=kind: self._on_model_download_done(k, path)
+        )
+        thread.failed.connect(
+            lambda message, k=kind: self._on_model_download_failed(k, message)
+        )
+        thread.finished.connect(
+            lambda t=thread, k=kind: self._on_model_download_thread_finished(k, t)
+        )
+        state["download_thread"] = thread
+        state["downloading"] = True
+        state["progress"] = (0, 0)
+        state["error"] = ""
+        state["error_kind"] = ""
+        self._update_model_ui(kind)
+        thread.start()
+
+    def _on_model_download_progress(
+        self, kind: str, received: int, total: int
+    ) -> None:
+        state = self._model_state(kind)
+        if not state["downloading"]:
+            return
+        state["progress"] = (max(0, int(received)), max(0, int(total)))
+        self._update_model_ui(kind)
+
+    def _on_model_download_thread_finished(self, kind: str, thread) -> None:
+        state = self._model_state(kind)
+        if state["download_thread"] is thread:
+            state["download_thread"] = None
+        thread.deleteLater()
+
+    def _on_model_download_done(self, kind: str, dest) -> None:
+        state = self._model_state(kind)
+        state["downloading"] = False
+        state["progress"] = (0, 0)
+        saved = self._set_model_current_path(kind, Path(dest))
+        state["up_to_date"] = True
+        state["error"] = ""
+        state["error_kind"] = ""
+        self._update_model_ui(kind)
+        self._refresh_env()
+        if not saved:
+            self._warn_settings_not_saved()
+
+    def _on_model_download_failed(self, kind: str, message: str) -> None:
+        state = self._model_state(kind)
+        state["downloading"] = False
+        state["progress"] = (0, 0)
+        state["error"] = str(message or "下载模型失败")
+        state["error_kind"] = "download"
+        self._update_model_ui(kind)
+
+    def _stop_model_tasks(self) -> None:
+        """窗口关闭时取消并等待模型检查/下载线程。"""
+        for kind in ("tt", "badminton"):
+            state = self._model_state(kind)
+            for key in ("check_thread", "download_thread"):
+                thread = state.get(key)
+                if thread is not None and thread.isRunning():
+                    thread.requestInterruption()
+                    thread.wait(8000)
+                if thread is None or not thread.isRunning():
+                    state[key] = None
 
     def _reset_paths_state_text(self) -> None:
         try:
@@ -616,7 +976,7 @@ class SettingsPageMixin:
             f"{mark(self._env['ffprobe']['ok'])} ffprobe",
             f"{mark(self._env['detect_model']['ok'], warn=True)} 人物检测模型",
             f"{mark(self._env['action_model']['ok'])} 乒乓球动作预测模型",
-            f"{mark(self._env['badminton_action_model']['ok'], warn=True)} 羽毛球动作预测模型",
+            f"{mark(self._env['badminton_action_model']['ok'])} 羽毛球动作预测模型",
         ]
         torch_version = self._env.get("torch", {}).get("version")
         parts.append(f"torch {torch_version or '未安装'}")
@@ -744,6 +1104,7 @@ class SettingsPageMixin:
         # 训练页可能在读取 settings 之前已经按默认输出目录扫过一次，这里按实际目录刷新。
         if hasattr(self, "_refresh_train_datasets"):
             self._refresh_train_datasets()
+        self._update_all_model_ui()
 
     def _save_settings(self) -> None:
         self.settings.setValue("geometry", self.saveGeometry())
