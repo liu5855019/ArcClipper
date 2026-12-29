@@ -260,6 +260,14 @@ def _lookup(keys: list[int], mapping: dict[int, dict], frame_index: int) -> dict
     return mapping[keys[position]]
 
 
+def _format_bar_time(seconds: float) -> str:
+    """把秒数格式化为 MM:SS.d（如 00:01.5），四舍五入后避免出现 00:60.0。"""
+    tenths = max(0, round(float(seconds) * 10))
+    minutes, tenths = divmod(tenths, 600)
+    secs, tenth = divmod(tenths, 10)
+    return f"{minutes:02d}:{secs:02d}.{tenth}"
+
+
 def _build_bar_grid(bar_h: int, out_w: int, win_idx: int,
                     vote_keys: list[int], vote_map: dict[int, dict],
                     fps: float) -> np.ndarray:
@@ -350,7 +358,10 @@ def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, 
         "-f", "rawvideo", "-vcodec", "rawvideo",
         "-s", f"{out_w}x{out_h}", "-pix_fmt", "bgr24", "-r", str(fps),
         "-i", "-",
+        "-i", str(video_path),
+        "-map", "0:v:0", "-map", "1:a:0?",
         "-c:v", encoder, *h264_quality_args(encoder, 23),
+        "-c:a", "aac", "-b:a", "192k",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         "-f", "mp4",
         str(part),
@@ -491,7 +502,7 @@ def _render_frame(frame, frame_index: int, src_w: int, src_h: int,
         conf_str = f" {conf:.2f}" if isinstance(conf, (int, float)) else ""
         text = (f"[{win_start // 60:.0f}:{win_start % 60:02.0f}-"
                 f"{win_end // 60:.0f}:{win_end % 60:02.0f}] "
-                f"{name}{conf_str} {timestamp:.1f}s")
+                f"{name}{conf_str} {_format_bar_time(timestamp)}")
         font_scale = max(0.5, min(1.0, out_w / 1280))
         thickness = max(2, int(font_scale * 2))
         (_, text_h), _ = cv2.getTextSize(
