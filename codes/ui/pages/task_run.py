@@ -41,6 +41,7 @@ class TaskRunMixin:
         job_path = run_dir / "job.json"
         job_path.write_text(
             json.dumps({
+                "sport": task_store.task_sport(task),
                 "config": cfg.to_dict(),
                 "events": str(events_path),
                 "log": str(_task_log_path(work)),

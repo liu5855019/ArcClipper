@@ -185,7 +185,7 @@ def main(job_path: str) -> int:
             emitter.emit({"type": "error", "message": "参数不合法: " + "; ".join(problems)})
             return 1
 
-        result = run_pipeline(cfg, _WorkerHooks(emitter))
+        result = run_pipeline(cfg, _WorkerHooks(emitter), sport=job.get("sport"))
         emitter.log(f"===== 任务结束，用时 {result.get('elapsed')} 秒 =====")
         emitter.emit({"type": "result", **result})
         return 0

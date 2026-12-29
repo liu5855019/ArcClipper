@@ -29,6 +29,7 @@ from .stage_specs import (
     stage_label,
     vote_json_path,
 )
+from .task import DEFAULT_SPORT, SPORT_BADMINTON, normalize_sport
 
 
 class Hooks:
@@ -50,6 +51,7 @@ class Context:
     fps: float | None = None
     width: int | None = None
     height: int | None = None
+    sport: str = DEFAULT_SPORT
 
     # ---- 产物路径（统一由 stage_specs 提供）----
     @property
@@ -301,7 +303,10 @@ def _frame_size(ctx: Context) -> tuple[int, int]:
 
 
 def _run_players(ctx: Context, hooks: Hooks, cancel) -> None:
-    """选区找人：只保留检测框中心点落在选区内（4~6 点多边形）的 person。"""
+    """选区找人：保留判断点落在选区内（4~6 点多边形）的 person。
+
+    乒乓球使用检测框中心点；羽毛球使用检测框底边中心（脚点）。
+    """
     if not ctx.cfg.roi:
         raise RuntimeError("没有设置选区，无法按选区筛选运动员")
     _check_cancel(cancel)
@@ -312,6 +317,7 @@ def _run_players(ctx: Context, hooks: Hooks, cancel) -> None:
 
     width, height = _frame_size(ctx)
     polygon = [(float(point[0]), float(point[1])) for point in ctx.cfg.roi]
+    use_feet = normalize_sport(ctx.sport) == SPORT_BADMINTON
     kept = 0
     for frame in frames:
         players = []
@@ -319,8 +325,9 @@ def _run_players(ctx: Context, hooks: Hooks, cancel) -> None:
             bbox = person.get("bbox") or []
             if len(bbox) < 4:
                 continue
-            cx = (float(bbox[0]) + float(bbox[2])) / 2.0 / width
-            cy = (float(bbox[1]) + float(bbox[3])) / 2.0 / height
+            x1, y1, x2, y2 = (float(value) for value in bbox[:4])
+            cx = (x1 + x2) / 2.0 / width
+            cy = (y2 if use_feet else (y1 + y2) / 2.0) / height
             if not _point_in_polygon(cx, cy, polygon):
                 continue
             players.append(person)
@@ -551,9 +558,11 @@ def _stage_defs(cfg: PipelineConfig) -> list[StageDef]:
 # --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
-def run_pipeline(cfg: PipelineConfig, hooks: Hooks | None = None, cancel=None) -> dict:
+def run_pipeline(cfg: PipelineConfig, hooks: Hooks | None = None, cancel=None,
+                 sport: str | None = None) -> dict:
     hooks = hooks or Hooks()
     cfg = PipelineConfig.from_dict(cfg.to_dict())  # 深拷贝，避免调用方后续修改
+    sport = normalize_sport(sport)
 
     problems = cfg.validate()
     if problems:
@@ -566,7 +575,8 @@ def run_pipeline(cfg: PipelineConfig, hooks: Hooks | None = None, cancel=None) -
     info = probe_video(cfg.video_path) or {}
     ctx = Context(cfg=cfg, work=work, stem=stem,
                   frames_dir=_newest_frames(work), fps=info.get("fps"),
-                  width=info.get("width"), height=info.get("height"))
+                  width=info.get("width"), height=info.get("height"),
+                  sport=sport)
 
     defs = _stage_defs(cfg)
     hooks.run_start([{"key": d.key, "label": d.label} for d in defs])
