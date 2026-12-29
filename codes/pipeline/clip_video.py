@@ -200,6 +200,9 @@ def _cut_segment(video_path, s, e, out_path, encoder, quality, maxrate, bufsize)
            "-ss", f"{s:.3f}", "-t", f"{dur:.3f}", "-i", str(video_path),
            "-map", "0:v:0", "-map", "0:a:0?",
            "-vf", "setpts=PTS-STARTPTS",
+           # 10bit 源（如手机 HEVC yuv420p10le）直接交给 h264_nvenc 会报
+           # “10 bit encode not supported”；统一转成 8bit yuv420p，兼容所有编码器。
+           "-pix_fmt", "yuv420p",
            "-c:v", encoder, *quality,
            "-maxrate", maxrate, "-bufsize", bufsize,
            "-c:a", "aac", "-b:a", SEGMENT_AUDIO_BITRATE,
@@ -276,21 +279,27 @@ def clip_segments(video_path, rallies, out_dir, maxrate, bufsize):
     rallies = merge_intervals(rallies)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    # 清掉上一次的分段, 避免合并后段数变少时残留旧文件
-    for old in out_dir.glob("segment_*.mp4"):
-        old.unlink()
+    # 清掉上一次的分段和临时文件, 避免合并后段数变少时残留旧文件
+    for pattern in ("segment_*.mp4", ".part_*.mp4"):
+        for old in out_dir.glob(pattern):
+            old.unlink()
     saved = []
     encoder = resolve_h264_encoder()
     quality = h264_quality_args(encoder, 20, preset="fast")
     for i, (s, e, fs, fe, ps, pe) in enumerate(rallies):
         dur = e - s
         out = out_dir / f"segment_{i:03d}_s{s:.2f}-{e:.2f}.mp4"
-        sub_ok = _cut_segment(video_path, s, e, out, encoder, quality, maxrate, bufsize)
-        if sub_ok.returncode == 0:
+        # 先写临时文件，成功后再改名，避免失败时留下 0 字节/半截分段
+        part = out_dir / f".part_{i:03d}.mp4"
+        sub_ok = _cut_segment(video_path, s, e, part, encoder, quality, maxrate, bufsize)
+        if sub_ok.returncode == 0 and part.is_file() and part.stat().st_size > 0:
+            part.replace(out)
             saved.append(str(out))
             print(f"[{i:03d}] {to_time_str(s)} - {to_time_str(e)} ({dur:5.2f}s)  {s:.2f}-{e:.2f}s  发球{fs:.2f}-{fe:.2f} 打球{ps:.2f}-{pe:.2f}")
         else:
-            print(f"[{i:03d}] 裁剪失败: {sub_ok.stderr[-300:]}")
+            part.unlink(missing_ok=True)
+            detail = (sub_ok.stderr or "").strip()[-300:] or "输出文件为空"
+            print(f"[{i:03d}] 裁剪失败: {detail}")
     return saved
 
 
