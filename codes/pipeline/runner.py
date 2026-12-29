@@ -362,19 +362,24 @@ def _run_action(ctx: Context, hooks: Hooks, cancel) -> None:
 def _run_frame(ctx: Context, hooks: Hooks, cancel) -> None:
     from .classify_frame import main as frame_main
 
-    frame_main(str(ctx.action_json), str(ctx.frame_json))
+    frame_main(str(ctx.action_json), str(ctx.frame_json), sport=ctx.sport)
 
 
 def _run_smooth(ctx: Context, hooks: Hooks, cancel) -> None:
     from .classify_frame import smooth_main
 
-    smooth_main(str(ctx.frame_json), str(ctx.smooth_json))
+    smooth_main(str(ctx.frame_json), str(ctx.smooth_json), sport=ctx.sport)
 
 
 def _run_vote(ctx: Context, hooks: Hooks, cancel) -> None:
     from .classify_frame import vote_main
 
-    vote_main(str(ctx.smooth_json), str(ctx.vote_json), vote_window=ctx.cfg.vote_window)
+    vote_main(
+        str(ctx.smooth_json),
+        str(ctx.vote_json),
+        vote_window=ctx.cfg.vote_window,
+        sport=ctx.sport,
+    )
 
 
 def _run_annotate(ctx: Context, hooks: Hooks, cancel) -> None:

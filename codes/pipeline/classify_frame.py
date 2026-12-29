@@ -1,12 +1,14 @@
 # codes/pipeline/classify_frame.py
-# 根据两个运动员的 action 判断当前帧状态
-# 优先级: fire_ball > play_ball > pre_play_ball > pick_ball > standup > other
+# 根据当前帧有效球员的 action 判断帧状态（乒乓球按优先级，羽毛球按有效球员聚合）
+# 乒乓球优先级: fire_ball > play_ball > pre_play_ball > pick_ball > standup > other
 import csv
 import json
 import re
 import sys
 from collections import Counter
 from pathlib import Path
+
+from .task import SPORT_BADMINTON, normalize_sport
 
 ACTION_ZH = {
     "fire_ball": "发球",
@@ -39,7 +41,50 @@ def frame_no(frame):
     m = re.search(r"_(\d+)\.jpg$", str(frame["image_path"]).replace("\\", "/"))
     return int(m.group(1)) if m else frame.get("frame_index", 0)
 
-def classify_frame(frame):
+# 羽毛球单帧状态只使用这两个动作；other / 空动作 / 未知动作不参与计算。
+_BADMINTON_ACTIONS = ("play_ball", "standup")
+
+
+def _classify_frame_badminton(frame):
+    """羽毛球单帧原始状态：支持单打/双打任意有效人数，忽略 other。
+
+    状态：有效球员中任意一个为 play_ball 即 play_ball，否则为 standup。
+    置信度：同状态球员按 1 - Π(1-conf) 合并加分；不同状态球员按置信度占比
+    share = S / (S + O) 削弱，最终 frame_conf = agree * share。
+    """
+    players = []
+    for p in frame.get("people") or []:
+        action = p.get("action")
+        if action not in _BADMINTON_ACTIONS:
+            continue
+        raw_conf = p.get("action_conf")
+        if isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)):
+            conf = 0.0
+        else:
+            conf = max(0.0, min(1.0, float(raw_conf)))
+        players.append((action, conf))
+    if not players:
+        return None, None
+
+    state = "play_ball" if any(action == "play_ball" for action, _ in players) else "standup"
+    same = [conf for action, conf in players if action == state]
+    others = [conf for action, conf in players if action != state]
+    support = sum(same)
+    oppose = sum(others)
+
+    no_agree = 1.0
+    for conf in same:
+        no_agree *= 1.0 - conf
+    agree = 1.0 - no_agree
+    share = support / (support + oppose) if support + oppose > 0 else 0.0
+    frame_conf = round(max(0.0, min(1.0, agree * share)), 4)
+    return state, frame_conf
+
+
+def classify_frame(frame, sport=None):
+    """计算单帧原始状态与置信度；sport 为 badminton 时使用羽毛球算法。"""
+    if normalize_sport(sport) == SPORT_BADMINTON:
+        return _classify_frame_badminton(frame)
     players = []
     for p in frame["people"]:
         if p.get("action"):
@@ -74,14 +119,14 @@ def smooth_state(scores, cur_state, cur_conf, decay=SMOOTH_DECAY):
     return best, round(new_scores[best], 4), new_scores
 
 
-def smooth_frames(data):
+def smooth_frames(data, sport=None):
     """对整组帧应用逐帧平滑（smooth_state），就地写回 frame_state/zh/conf。
     返回平滑后的『帧状态』统计 dict。"""
     data.sort(key=frame_no)
     stats = {}
     scores = {}
     for frame in data:
-        state, conf = classify_frame(frame)
+        state, conf = classify_frame(frame, sport)
         state, _, scores = smooth_state(scores, state, conf)
         frame["frame_state"] = state
         frame["frame_state_zh"] = ACTION_ZH.get(state) if state else None
@@ -91,7 +136,7 @@ def smooth_frames(data):
     return stats
 
 
-def vote_frames(data, vote_window=7):
+def vote_frames(data, vote_window=7, sport=None):
     """滑动窗口多数投票，消除孤立误判。
     就地写回 frame_state/frame_state_zh/frame_conf，返回统计 dict。"""
     data.sort(key=frame_no)
@@ -99,7 +144,7 @@ def vote_frames(data, vote_window=7):
     raw_states = []
     raw_confs = []
     for frame in data:
-        state, conf = classify_frame(frame)
+        state, conf = classify_frame(frame, sport)
         raw_states.append(state)
         raw_confs.append(conf)
 
@@ -143,7 +188,7 @@ def _prune_frame_data(data):
         frame["people"] = list(frame.get("people") or [])
 
 
-def main(input_path=None, output_path=None):
+def main(input_path=None, output_path=None, sport=None):
     if input_path is None:
         input_path = "test/260406_vs_wly_1/frames_20260812_214603_players.json"
     if output_path is None:
@@ -159,7 +204,7 @@ def main(input_path=None, output_path=None):
     stats = {}
     combos = {}
     for frame in data:
-        state, conf = classify_frame(frame)
+        state, conf = classify_frame(frame, sport)
         frame["frame_state"] = state
         frame["frame_state_zh"] = ACTION_ZH.get(state) if state else None
         frame["frame_conf"] = conf
@@ -206,7 +251,7 @@ def main(input_path=None, output_path=None):
     return output_path
 
 
-def smooth_main(input_path=None, output_path=None):
+def smooth_main(input_path=None, output_path=None, sport=None):
     if input_path is None:
         input_path = "test/260406_vs_wly_1/frames_20260812_214603_players.json"
     if output_path is None:
@@ -219,7 +264,7 @@ def smooth_main(input_path=None, output_path=None):
     with open(input_path, encoding="utf-8") as f:
         data = json.load(f)
 
-    stats = smooth_frames(data)
+    stats = smooth_frames(data, sport)
 
     # 拿到的是全量中间帧数据, 写出前精简(见 _prune_frame_data)
     _prune_frame_data(data)
@@ -236,7 +281,7 @@ def smooth_main(input_path=None, output_path=None):
     return output_path
 
 
-def debug_main(input_path=None, output_path=None):
+def debug_main(input_path=None, output_path=None, sport=None):
     if input_path is None:
         input_path = "test/260406_vs_wly_1/frames_20260812_214603_players.json"
     if output_path is None:
@@ -256,7 +301,7 @@ def debug_main(input_path=None, output_path=None):
     # 与 smooth_state() 相同的指数衰减逻辑, 这里内联复制不是为了复用, 而是
     # 需要逐帧导出 old->new 的过程值(旧分/frames的下一个)供人工核对平滑效果。
     for frame in data:
-        state, conf = classify_frame(frame)
+        state, conf = classify_frame(frame, sport)
         old = dict(scores)
         new_scores = {}
         for s, v in scores.items():
@@ -292,7 +337,7 @@ def debug_main(input_path=None, output_path=None):
     return output_path
 
 
-def vote_main(input_path=None, output_path=None, vote_window=7):
+def vote_main(input_path=None, output_path=None, vote_window=7, sport=None):
     if input_path is None:
         input_path = "test/260406_vs_wly_1/frames_20260812_214603_players.json"
     if output_path is None:
@@ -305,7 +350,7 @@ def vote_main(input_path=None, output_path=None, vote_window=7):
     with open(input_path, encoding="utf-8") as f:
         data = json.load(f)
 
-    stats = vote_frames(data, vote_window)
+    stats = vote_frames(data, vote_window, sport)
 
     # 拿到的是全量中间帧数据, 写出前精简(见 _prune_frame_data)
     _prune_frame_data(data)
