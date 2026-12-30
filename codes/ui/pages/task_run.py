@@ -75,9 +75,6 @@ class TaskRunMixin:
         self._set_footer_status(
             f"运行中 · {name}", STATUS_COLORS.get(task_store.STATUS_RUNNING)
         )
-        # 分隔行由 worker 自己写进日志文件，这里只补一条选区信息，避免重复。
-        self._append_log(f"选区: {cfg.roi}")
-
         # 上一轮的事件文件可能还在；启动前清掉，避免界面第一轮轮询读到旧事件。
         try:
             events_path.unlink(missing_ok=True)
@@ -194,9 +191,15 @@ class TaskRunMixin:
                 task["result"] = {k: v for k, v in event.items() if k != "type"}
                 self._save_current_task()
             rallies = event.get("rallies")
+            segments = event.get("segments") or []
             summary = f"完成，用时 {event.get('elapsed')} 秒"
             if rallies is not None:
-                summary += f"，检测到 {rallies} 个回合" if rallies else "，没有检测到有效回合"
+                if rallies:
+                    summary += f"，检测到 {rallies} 个回合"
+                    if segments:
+                        summary += f"，{len(segments)} 个分段"
+                else:
+                    summary += "，没有检测到有效回合"
             self._append_log(summary)
             if task is not None:
                 self._refresh_detail_live(task)

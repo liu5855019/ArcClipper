@@ -461,7 +461,6 @@ def _run_segments(ctx: Context, hooks: Hooks, cancel) -> None:
     hooks.log("正在按回合切分视频…")
     rallies = _timeline_rallies(ctx)
     _save_rallies_report(ctx, hooks, rallies)
-    hooks.log(f"检测到 {len(rallies)} 个回合")
     if not rallies:
         raise RuntimeError("没有检测到可剪辑的回合，可以试着调小「最短回合时长」或降低置信度")
 
