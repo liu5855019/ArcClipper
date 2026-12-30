@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import bisect
+import csv
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ import numpy as np
 
 from ..tools.video_utils import h264_quality_args, resolve_h264_encoder
 from .errors import Cancelled
+from .stage_specs import rallies_csv_path
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -31,6 +33,7 @@ ACTION_EN = {
 # 顶部状态条沿用旧版标注视频的 30 秒色带：颜色 / 名称 / 窗口长度。
 # 人物框也用这套颜色，保持“框的颜色 = 该人的动作 = 色带颜色”一致。
 BAR_SECONDS = 30
+BADMINTON_BAR_SECONDS = 60
 STATE_COLORS = {
     "fire_ball": (0, 0, 255),
     "play_ball": (0, 255, 0),
@@ -54,6 +57,23 @@ KEPT_COLOR = (40, 200, 40)
 DROPPED_COLOR = (150, 150, 150)
 ROI_COLOR = (200, 40, 200)
 TEXT_COLOR = (255, 255, 255)
+
+# 状态条下面的两条时间线：上=回合（每个回合轮换颜色），下=分段（蓝色）。
+TRACK_BASE_COLOR = (180, 180, 180)
+TRACK_OUTLINE_COLOR = (30, 30, 30)
+TRACK_RALLY_PALETTE = (
+    (0, 200, 255),
+    (0, 100, 255),
+    (60, 60, 255),
+    (180, 0, 255),
+    (255, 0, 200),
+    (255, 0, 120),
+    (200, 255, 0),
+    (0, 255, 128),
+    (0, 255, 255),
+    (80, 255, 80),
+)
+TRACK_SEGMENT_COLOR = (255, 160, 0)
 
 
 def _load(path: Path) -> list:
@@ -270,16 +290,96 @@ def _format_bar_time(seconds: float) -> str:
 
 def _build_bar_grid(bar_h: int, out_w: int, win_idx: int,
                     vote_keys: list[int], vote_map: dict[int, dict],
-                    fps: float) -> np.ndarray:
-    """按旧版逻辑生成 30 秒窗口的状态色带：每个横坐标对应窗口内一个时刻。"""
+                    fps: float, bar_seconds: int = BAR_SECONDS) -> np.ndarray:
+    """生成一个窗口的状态色带：每个横坐标对应窗口内一个时刻。"""
     grid = np.empty((bar_h, out_w, 3), dtype=np.uint8)
-    win_start = win_idx * BAR_SECONDS
+    win_start = win_idx * bar_seconds
     for x in range(out_w):
-        seconds = win_start + (x / max(1, out_w)) * BAR_SECONDS
+        seconds = win_start + (x / max(1, out_w)) * bar_seconds
         record = _lookup(vote_keys, vote_map, int(seconds * fps))
         state = (record or {}).get("frame_state") or "background"
         grid[:, x] = STATE_COLORS.get(state, STATE_COLORS["background"])
     return grid
+
+
+def _parse_track_time(value) -> float | None:
+    """把 CSV 里的 分:秒.毫秒 解析回秒数。"""
+    text = str(value or "").strip()
+    if ":" not in text:
+        return None
+    minutes_text, seconds_text = text.split(":", 1)
+    try:
+        minutes = int(minutes_text)
+        seconds = float(seconds_text)
+    except ValueError:
+        return None
+    if minutes < 0 or seconds < 0:
+        return None
+    return minutes * 60 + seconds
+
+
+def _load_rally_tracks(path: Path) -> dict[str, list[tuple[float, float]]] | None:
+    """读取 rallies.csv，返回 {类型: [(开始秒, 结束秒), ...]}；没有文件返回 None。"""
+    if not path.is_file():
+        return None
+    tracks: dict[str, list[tuple[float, float]]] = {"回合": [], "分段": []}
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                kind = str(row.get("类型") or "").strip()
+                if kind not in tracks:
+                    continue
+                start = _parse_track_time(row.get("开始时间"))
+                end = _parse_track_time(row.get("结束时间"))
+                if start is None or end is None or end <= start:
+                    continue
+                tracks[kind].append((start, end))
+    except OSError:
+        return None
+    return tracks
+
+
+def _window_track_segments(
+    tracks: dict[str, list[tuple[float, float]]],
+    win_idx: int,
+    out_w: int,
+    bar_seconds: int = BAR_SECONDS,
+) -> dict:
+    """计算当前窗口内要画的横线和原始回合边界；每个回合同色轮换。"""
+    win_start = win_idx * bar_seconds
+    win_end = win_start + bar_seconds
+
+    def to_x(seconds: float) -> int:
+        x = round((seconds - win_start) / bar_seconds * out_w)
+        return max(0, min(out_w - 1, x))
+
+    def span_x(start: float, end: float) -> tuple[int, int]:
+        x1 = to_x(start)
+        x2 = max(x1, to_x(end))
+        if x2 <= x1:
+            x2 = min(out_w - 1, x1 + 1)
+        return x1, x2
+
+    def clipped(kind: str) -> list[tuple[int, float, float]]:
+        items = []
+        for idx, (start, end) in enumerate(tracks.get(kind) or []):
+            start = max(start, win_start)
+            end = min(end, win_end)
+            if end > start:
+                items.append((idx, start, end))
+        return items
+
+    draws = []
+    edges = []
+    for idx, start, end in clipped("回合"):
+        x1, x2 = span_x(start, end)
+        color = TRACK_RALLY_PALETTE[idx % len(TRACK_RALLY_PALETTE)]
+        draws.append((x1, x2, 0, color))
+        edges.append((x1, x2))
+    for _idx, start, end in clipped("分段"):
+        x1, x2 = span_x(start, end)
+        draws.append((x1, x2, 1, TRACK_SEGMENT_COLOR))
+    return {"draws": draws, "rallies": edges}
 
 
 def video_readable(path: str | Path) -> bool:
@@ -300,7 +400,7 @@ def video_readable(path: str | Path) -> bool:
 
 def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, *,
                            roi: list, width: int = 1280, hooks=None,
-                           cancel=None) -> Path:
+                           cancel=None, bar_seconds: int = BAR_SECONDS) -> Path:
     """生成带人物框、选区、动作标签和帧状态的标注视频，返回输出路径。
 
     直接读原始视频，避免先生成 resize 中间文件（旧实现中断后会留下损坏的
@@ -308,12 +408,14 @@ def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, 
     """
     from .selfcheck import _resolve_ffmpeg
 
+    bar_seconds = max(1, int(bar_seconds))
     work = Path(work)
     action = _load(work / f"{stem}_3_classify_action.json")
     vote = _load(work / f"{stem}_6_vote.json")
     predict = _load(work / f"{stem}_1_person_predict.json")
     if not vote:
         raise RuntimeError("还没有帧状态结果（滑动投票），无法生成标注视频")
+    rally_tracks = _load_rally_tracks(rallies_csv_path(work, stem))
 
     action_map = {_frame_no(item): item for item in action}
     vote_map = {_frame_no(item): item for item in vote}
@@ -379,18 +481,28 @@ def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, 
     step = max(1, total // 200) if total else 30
     bar_h = max(18, int(out_h * 0.08))
     bar_grids: dict[int, np.ndarray] = {}
+    track_windows: dict[int, dict] = {}
     try:
         while True:
             if cancel is not None and cancel.is_set():
                 raise Cancelled("已取消")
 
-            win_idx = int(frame_index / fps // BAR_SECONDS) if fps else 0
+            win_idx = int(frame_index / fps // bar_seconds) if fps else 0
             bar_grid = bar_grids.get(win_idx)
             if bar_grid is None:
                 bar_grid = _build_bar_grid(
                     bar_h, out_w, win_idx, vote_keys, vote_map, fps,
+                    bar_seconds=bar_seconds,
                 )
                 bar_grids[win_idx] = bar_grid
+
+            track_segments = None
+            if rally_tracks is not None:
+                if win_idx not in track_windows:
+                    track_windows[win_idx] = _window_track_segments(
+                        rally_tracks, win_idx, out_w, bar_seconds=bar_seconds,
+                    )
+                track_segments = track_windows[win_idx]
 
             img = _render_frame(
                 frame, frame_index, src_w, src_h, out_w, out_h,
@@ -398,6 +510,7 @@ def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, 
                 action=_lookup(action_keys, action_map, frame_index),
                 vote=_lookup(vote_keys, vote_map, frame_index),
                 roi=roi, fps=fps, bar_grid=bar_grid, bar_h=bar_h,
+                track_segments=track_segments, bar_seconds=bar_seconds,
             )
             if proc.stdin is None:
                 raise RuntimeError("ffmpeg 管道不可用")
@@ -459,7 +572,9 @@ def _render_frame(frame, frame_index: int, src_w: int, src_h: int,
                   out_w: int, out_h: int, *,
                   predict: dict | None, action: dict | None, vote: dict | None,
                   roi: list, fps: float,
-                  bar_grid: np.ndarray | None = None, bar_h: int = 0):
+                  bar_grid: np.ndarray | None = None, bar_h: int = 0,
+                  track_segments: list | None = None,
+                  bar_seconds: int = BAR_SECONDS):
     """返回缩放并画好标注的一帧（BGR）。bbox 使用原始帧像素坐标。"""
     img = cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_AREA)
     sx = out_w / max(1, src_w)
@@ -483,12 +598,12 @@ def _render_frame(frame, frame_index: int, src_w: int, src_h: int,
         if point is not None:
             _label(img, point[0], point[1] - 2, _action_text(person), color, 0.5)
 
-    # 顶部状态条：30 秒窗口色带 + 当前进度竖线 + 状态文字（沿用旧版标注视频逻辑）。
+    # 顶部状态条：窗口色带 + 当前进度竖线 + 状态文字。
     if bar_grid is not None and bar_h > 0:
         timestamp = frame_index / fps if fps else 0.0
-        win_start = int(timestamp // BAR_SECONDS) * BAR_SECONDS
-        win_end = win_start + BAR_SECONDS
-        progress_x = int(((timestamp - win_start) / BAR_SECONDS) * out_w)
+        win_start = int(timestamp // bar_seconds) * bar_seconds
+        win_end = win_start + bar_seconds
+        progress_x = int(((timestamp - win_start) / bar_seconds) * out_w)
         progress_x = max(0, min(out_w - 1, progress_x))
 
         overlay = img.copy()
@@ -511,6 +626,30 @@ def _render_frame(frame, frame_index: int, src_w: int, src_h: int,
         text_y = (bar_h + text_h) // 2
         cv2.putText(img, text, (8, text_y), cv2.FONT_HERSHEY_SIMPLEX,
                     font_scale, (0, 0, 0), thickness)
+
+        # 状态条下方两条时间线：上=回合（每个回合不同颜色），下=分段；当前窗口内有则着色。
+        if track_segments is not None:
+            line_thickness = max(3, round(out_h * 0.006))
+            line_gap = max(3, round(out_h * 0.004))
+            y_rally = bar_h + line_gap + line_thickness // 2
+            y_segment = y_rally + line_thickness + line_gap
+            for y in (y_rally, y_segment):
+                cv2.line(img, (0, y), (out_w - 1, y),
+                         TRACK_OUTLINE_COLOR, line_thickness + 2, cv2.LINE_AA)
+                cv2.line(img, (0, y), (out_w - 1, y),
+                         TRACK_BASE_COLOR, line_thickness, cv2.LINE_AA)
+            for x1, x2, row, color in track_segments.get("draws", []):
+                y = y_rally if row == 0 else y_segment
+                cv2.line(img, (x1, y), (x2, y),
+                         color, line_thickness, cv2.LINE_AA)
+            # 回合线标出每个原始回合的起止边界（重叠区域内部也能看到分界）。
+            tick_half = line_thickness // 2 + 1
+            for x1, x2 in track_segments.get("rallies", []):
+                for x in (x1, x2):
+                    if 0 < x < out_w - 1:
+                        cv2.line(img, (x, y_rally - tick_half),
+                                 (x, y_rally + tick_half),
+                                 TRACK_OUTLINE_COLOR, 2, cv2.LINE_AA)
     return img
 
 

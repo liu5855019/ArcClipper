@@ -393,7 +393,7 @@ def _run_annotate(ctx: Context, hooks: Hooks, cancel) -> None:
     直接读原始视频，不再先生成 resize 中间文件。旧实现被取消后会留下损坏的
     resize.mp4，续跑时又被当成有效缓存，导致「勾选了标注视频却没有产物」。
     """
-    from .visualize import render_annotated_video
+    from .visualize import BADMINTON_BAR_SECONDS, BAR_SECONDS, render_annotated_video
 
     _check_cancel(cancel)
     if not ctx.cfg.roi:
@@ -404,6 +404,11 @@ def _run_annotate(ctx: Context, hooks: Hooks, cancel) -> None:
             _save_rallies_report(ctx, hooks, _timeline_rallies(ctx))
         except Exception as exc:  # noqa: BLE001 - 结果文件失败不影响标注
             hooks.log(f"生成回合结果文件失败（不影响标注）: {exc}", "warning")
+    bar_seconds = (
+        BADMINTON_BAR_SECONDS
+        if normalize_sport(ctx.sport) == SPORT_BADMINTON
+        else BAR_SECONDS
+    )
     render_annotated_video(
         ctx.cfg.video_path,
         ctx.work,
@@ -412,6 +417,7 @@ def _run_annotate(ctx: Context, hooks: Hooks, cancel) -> None:
         width=ctx.cfg.resize_width,
         hooks=hooks,
         cancel=cancel,
+        bar_seconds=bar_seconds,
     )
     hooks.log(f"标注视频已生成: {ctx.annotated_mp4}")
 
