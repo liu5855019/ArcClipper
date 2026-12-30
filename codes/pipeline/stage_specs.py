@@ -59,11 +59,11 @@ def frame_json_path(work: Path, stem: str) -> Path:
 
 
 def smooth_json_path(work: Path, stem: str) -> Path:
-    return Path(work) / f"{stem}_4_2_class_frame_smooth.json"
+    return Path(work) / f"{stem}_5_smooth.json"
 
 
 def vote_json_path(work: Path, stem: str) -> Path:
-    return Path(work) / f"{stem}_4_3_class_frame_vote.json"
+    return Path(work) / f"{stem}_6_vote.json"
 
 
 def annotated_video_path(work: Path, stem: str) -> Path:

@@ -1,14 +1,14 @@
 # codes/pipeline/classify_frame.py
 # 根据当前帧有效球员的 action 判断帧状态（乒乓球按优先级，羽毛球按有效球员聚合）
 # 乒乓球优先级: fire_ball > play_ball > pre_play_ball > pick_ball > standup > other
+import argparse
 import csv
 import json
 import re
-import sys
 from collections import Counter
 from pathlib import Path
 
-from .task import SPORT_BADMINTON, normalize_sport
+from .task import SPORT_BADMINTON, SPORT_TABLE_TENNIS, normalize_sport
 
 ACTION_ZH = {
     "fire_ball": "发球",
@@ -29,9 +29,6 @@ PRIORITY = {
     "other": 5,
 }
 
-# 中文名 -> 优先级数字，用于组合展示时稳定比较（未知状态统一排在最后）
-_ZH_PRIORITY = {zh: PRIORITY.get(action, 99) for action, zh in ACTION_ZH.items()}
-
 # 平滑时各状态累计分的每帧衰减因子（越小对新状态越敏感，越大越平滑）
 SMOOTH_DECAY = 0.75
 
@@ -43,6 +40,22 @@ def frame_no(frame):
 
 # 羽毛球单帧状态只使用这两个动作；other / 空动作 / 未知动作不参与计算。
 _BADMINTON_ACTIONS = ("play_ball", "standup")
+# 当前模型实际会产生（或平滑会用到）的状态，供调试表只输出需要的列。
+# 乒乓球旧 pick_ball 已并入 standup；羽毛球忽略 other。
+_SMOOTH_STATES = {
+    SPORT_TABLE_TENNIS: (
+        "fire_ball", "play_ball", "pre_play_ball", "standup", "other",
+    ),
+    SPORT_BADMINTON: _BADMINTON_ACTIONS,
+}
+
+
+def _player_conf(player):
+    """读取球员动作置信度并裁剪到 [0,1]；非数值（含 bool）按 0 处理。"""
+    raw_conf = player.get("action_conf")
+    if isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)):
+        return 0.0
+    return max(0.0, min(1.0, float(raw_conf)))
 
 
 def _classify_frame_badminton(frame):
@@ -57,12 +70,7 @@ def _classify_frame_badminton(frame):
         action = p.get("action")
         if action not in _BADMINTON_ACTIONS:
             continue
-        raw_conf = p.get("action_conf")
-        if isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)):
-            conf = 0.0
-        else:
-            conf = max(0.0, min(1.0, float(raw_conf)))
-        players.append((action, conf))
+        players.append((action, _player_conf(p)))
     if not players:
         return None, None
 
@@ -86,9 +94,10 @@ def classify_frame(frame, sport=None):
     if normalize_sport(sport) == SPORT_BADMINTON:
         return _classify_frame_badminton(frame)
     players = []
-    for p in frame["people"]:
-        if p.get("action"):
-            players.append((p["action"], p.get("action_conf", 0)))
+    for p in frame.get("people") or []:
+        action = p.get("action")
+        if action:
+            players.append((action, _player_conf(p)))
     if not players:
         return None, None
     players.sort(key=lambda x: PRIORITY.get(x[0], 99))
@@ -121,16 +130,22 @@ def smooth_state(scores, cur_state, cur_conf, decay=SMOOTH_DECAY):
 
 def smooth_frames(data, sport=None):
     """对整组帧应用逐帧平滑（smooth_state），就地写回 frame_state/zh/conf。
+    frame_conf 为胜出状态累计分占全部状态累计分的比例（0~1）。
     返回平滑后的『帧状态』统计 dict。"""
     data.sort(key=frame_no)
     stats = {}
     scores = {}
     for frame in data:
         state, conf = classify_frame(frame, sport)
-        state, _, scores = smooth_state(scores, state, conf)
+        state, best_score, scores = smooth_state(scores, state, conf)
         frame["frame_state"] = state
         frame["frame_state_zh"] = ACTION_ZH.get(state) if state else None
-        frame["frame_conf"] = conf
+        if best_score is None:
+            frame_conf = None
+        else:
+            total = sum(scores.values())
+            frame_conf = round(best_score / total, 4) if total > 0 else 0.0
+        frame["frame_conf"] = frame_conf
         if state:
             stats[state] = stats.get(state, 0) + 1
     return stats
@@ -138,13 +153,19 @@ def smooth_frames(data, sport=None):
 
 def vote_frames(data, vote_window=7, sport=None):
     """滑动窗口多数投票，消除孤立误判。
-    就地写回 frame_state/frame_state_zh/frame_conf，返回统计 dict。"""
+    优先使用输入帧已有的 frame_state（如状态平滑的结果），缺失时再用
+    classify_frame 重算；就地写回 frame_state/frame_state_zh/frame_conf，
+    返回统计 dict。"""
     data.sort(key=frame_no)
 
     raw_states = []
     raw_confs = []
     for frame in data:
-        state, conf = classify_frame(frame, sport)
+        if "frame_state" in frame:
+            state = frame.get("frame_state")
+            conf = frame.get("frame_conf")
+        else:
+            state, conf = classify_frame(frame, sport)
         raw_states.append(state)
         raw_confs.append(conf)
 
@@ -203,6 +224,7 @@ def main(input_path=None, output_path=None, sport=None):
 
     stats = {}
     combos = {}
+    is_badminton = normalize_sport(sport) == SPORT_BADMINTON
     for frame in data:
         state, conf = classify_frame(frame, sport)
         frame["frame_state"] = state
@@ -211,18 +233,21 @@ def main(input_path=None, output_path=None, sport=None):
         if state:
             stats[state] = stats.get(state, 0) + 1
 
-        # 统计两个运动员的 action 组合
-        players = [p for p in frame["people"] if p.get("action")]
+        if is_badminton:
+            continue
+        # 乒乓球统计两个运动员的 action 组合
+        players = [p for p in (frame.get("people") or []) if p.get("action")]
         players.sort(key=lambda p: p.get("track_id", 0))
+        names = [ACTION_ZH.get(p["action"], p["action"]) for p in players]
         if len(players) >= 2:
-            a1 = ACTION_ZH.get(players[0]["action"], players[0]["action"])
-            a2 = ACTION_ZH.get(players[1]["action"], players[1]["action"])
+            a1, a2 = names[0], names[1]
             key = f"{a1} + {a2}" if a1 <= a2 else f"{a2} + {a1}"
         elif len(players) == 1:
-            key = ACTION_ZH.get(players[0]["action"], players[0]["action"])
+            key = names[0]
         else:
             key = "无"
-        combos[key] = combos.get(key, 0) + 1
+        state_zh = ACTION_ZH.get(state, state) if state else "-"
+        combos[(key, state_zh)] = combos.get((key, state_zh), 0) + 1
 
     _prune_frame_data(data)
 
@@ -234,18 +259,10 @@ def main(input_path=None, output_path=None, sport=None):
     for action, cnt in sorted(stats.items(), key=lambda x: -x[1]):
         print(f"  {ACTION_ZH.get(action, action):6s}: {cnt:>4}帧")
 
-    print("\n【运动员组合 → 帧状态】")
-    for combo, cnt in sorted(combos.items(), key=lambda x: -x[1]):
-        # 从 combo 推导帧状态
-        parts = combo.replace(" ", "").split("+")
-        if len(parts) == 2:
-            best = min(parts, key=lambda a: _ZH_PRIORITY.get(a, 99))
-            state_zh = best
-        elif len(parts) == 1 and parts[0] != "无":
-            state_zh = parts[0]
-        else:
-            state_zh = "-"
-        print(f"  {combo:20s} → {state_zh:6s}  {cnt:>4}帧")
+    if not is_badminton:
+        print("\n【运动员组合 → 帧状态】")
+        for (combo, state_zh), cnt in sorted(combos.items(), key=lambda x: -x[1]):
+            print(f"  {combo:20s} → {state_zh:6s}  {cnt:>4}帧")
 
     print(f"\n已保存到 {output_path}")
     return output_path
@@ -255,7 +272,7 @@ def smooth_main(input_path=None, output_path=None, sport=None):
     if input_path is None:
         input_path = "test/260406_vs_wly_1/frames_20260812_214603_players.json"
     if output_path is None:
-        output_path = str(Path(input_path).parent / f"{Path(input_path).parent.name}_4_2_class_frame_smooth.json")
+        output_path = str(Path(input_path).parent / f"{Path(input_path).parent.name}_5_smooth.json")
 
     if Path(output_path).exists():
         print(f"跳过 smooth_main，输出已存在: {output_path}")
@@ -281,7 +298,8 @@ def smooth_main(input_path=None, output_path=None, sport=None):
     return output_path
 
 
-def debug_main(input_path=None, output_path=None, sport=None):
+def debug_smooth_main(input_path=None, output_path=None, sport=None):
+    """导出状态平滑调试表：每帧的原始状态、各状态累计分变化和平滑结果。"""
     if input_path is None:
         input_path = "test/260406_vs_wly_1/frames_20260812_214603_players.json"
     if output_path is None:
@@ -291,41 +309,29 @@ def debug_main(input_path=None, output_path=None, sport=None):
         data = json.load(f)
     data.sort(key=frame_no)
 
-    # CSV 表头：帧号、原始状态、conf、各状态累计分、平滑后
-    states = list(ACTION_ZH.keys())
+    # CSV 表头：帧号、原始状态、conf、当前项目实际会用到的各状态累计分、平滑后
+    states = _SMOOTH_STATES[normalize_sport(sport)]
     zh = ACTION_ZH
     header = ["frame_no", "raw_state", "raw_conf"] + [f"{zh[s]}({s})" for s in states] + ["smoothed"]
 
     rows = []
     scores = {}
-    # 与 smooth_state() 相同的指数衰减逻辑, 这里内联复制不是为了复用, 而是
-    # 需要逐帧导出 old->new 的过程值(旧分/frames的下一个)供人工核对平滑效果。
     for frame in data:
         state, conf = classify_frame(frame, sport)
-        old = dict(scores)
-        new_scores = {}
-        for s, v in scores.items():
-            nv = v * SMOOTH_DECAY
-            if nv > 1e-3:
-                new_scores[s] = nv
-        if state is not None:
-            new_scores[state] = new_scores.get(state, 0) + (conf or 0)
-        scores = new_scores
-        if not scores:
-            best = None
-        else:
-            best = max(scores, key=scores.get)
+        old_scores = scores
+        smoothed, _, scores = smooth_state(scores, state, conf)
 
         row = [frame_no(frame), zh.get(state, "None") if state else "None",
                f"{conf:.3f}" if conf is not None else ""]
         for s in states:
-            ov = old.get(s, 0)
-            nv = scores.get(s, 0)
+            old = old_scores.get(s, 0)
+            decayed = old * SMOOTH_DECAY
+            new = scores.get(s, 0)
             if state == s:
-                row.append(f"{ov:.3f}+{conf:.3f}={nv:.3f}")
+                row.append(f"{decayed:.3f}+{conf:.3f}={new:.3f}")
             else:
-                row.append(f"{ov:.3f}->{nv:.3f}")
-        row.append(zh.get(best, "None") if best else "None")
+                row.append(f"{old:.3f}->{new:.3f}")
+        row.append(zh.get(smoothed, "None") if smoothed else "None")
         rows.append(row)
 
     with open(output_path, "w", encoding="utf-8-sig", newline="") as f:
@@ -333,7 +339,7 @@ def debug_main(input_path=None, output_path=None, sport=None):
         writer.writerow(header)
         writer.writerows(rows)
 
-    print(f"调试表已写入: {output_path} ({len(rows)} 行)")
+    print(f"平滑调试表已写入: {output_path} ({len(rows)} 行)")
     return output_path
 
 
@@ -341,7 +347,7 @@ def vote_main(input_path=None, output_path=None, vote_window=7, sport=None):
     if input_path is None:
         input_path = "test/260406_vs_wly_1/frames_20260812_214603_players.json"
     if output_path is None:
-        output_path = str(Path(input_path).parent / f"{Path(input_path).parent.name}_4_3_class_frame_vote.json")
+        output_path = str(Path(input_path).parent / f"{Path(input_path).parent.name}_6_vote.json")
 
     if Path(output_path).exists():
         print(f"跳过 vote_main，输出已存在: {output_path}")
@@ -368,17 +374,31 @@ def vote_main(input_path=None, output_path=None, vote_window=7, sport=None):
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a not in ("--smooth", "--debug", "--vote")]
-    smooth = "--smooth" in sys.argv
-    debug = "--debug" in sys.argv
-    vote = "--vote" in sys.argv
-    input_path = args[0] if len(args) > 0 else None
-    output_path = args[1] if len(args) > 1 else None
-    if debug:
-        debug_main(input_path, output_path)
-    elif vote:
-        vote_main(input_path, output_path)
-    elif smooth:
-        smooth_main(input_path, output_path)
+    parser = argparse.ArgumentParser(description="帧状态分类 / 状态平滑 / 滑动投票")
+    parser.add_argument("input_path", nargs="?", help="输入 JSON")
+    parser.add_argument("output_path", nargs="?", help="输出路径")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--smooth", action="store_true", help="只做状态平滑")
+    mode.add_argument(
+        "--debug-smooth", action="store_true", help="导出状态平滑调试 CSV",
+    )
+    mode.add_argument("--vote", action="store_true", help="只做滑动投票")
+    parser.add_argument(
+        "--sport", choices=("table_tennis", "tt", "badminton", "乒乓球", "羽毛球"),
+        default=None, help="运动项目（默认乒乓球）",
+    )
+    parser.add_argument("--vote-window", type=int, default=7, help="投票窗口帧数")
+    ns = parser.parse_args()
+    if ns.debug_smooth:
+        debug_smooth_main(ns.input_path, ns.output_path, sport=ns.sport)
+    elif ns.vote:
+        vote_main(
+            ns.input_path,
+            ns.output_path,
+            vote_window=ns.vote_window,
+            sport=ns.sport,
+        )
+    elif ns.smooth:
+        smooth_main(ns.input_path, ns.output_path, sport=ns.sport)
     else:
-        main(input_path, output_path)
+        main(ns.input_path, ns.output_path, sport=ns.sport)

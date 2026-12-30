@@ -153,7 +153,7 @@ def render_stage_preview(work: str | Path, stem: str, key: str,
     predict = _load(work / f"{stem}_1_person_predict.json")
     players = _load(work / f"{stem}_2_roi_players.json") if key != "predict" else []
     actions = _load(work / f"{stem}_3_classify_action.json") if key == "action" else []
-    votes = _load(work / f"{stem}_4_3_class_frame_vote.json") if key == "action" else []
+    votes = _load(work / f"{stem}_6_vote.json") if key == "action" else []
 
     main = {"predict": predict, "players": players, "action": actions}[key]
     if not main:
@@ -163,7 +163,7 @@ def render_stage_preview(work: str | Path, stem: str, key: str,
     if key != "predict":
         sources.append(work / f"{stem}_2_roi_players.json")
     if key == "action":
-        sources += [work / f"{stem}_3_classify_action.json", work / f"{stem}_4_3_class_frame_vote.json"]
+        sources += [work / f"{stem}_3_classify_action.json", work / f"{stem}_6_vote.json"]
 
     images = sorted(out.glob("*.jpg")) if out.is_dir() else []
     if images and not force:
@@ -310,7 +310,7 @@ def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, 
 
     work = Path(work)
     action = _load(work / f"{stem}_3_classify_action.json")
-    vote = _load(work / f"{stem}_4_3_class_frame_vote.json")
+    vote = _load(work / f"{stem}_6_vote.json")
     predict = _load(work / f"{stem}_1_person_predict.json")
     if not vote:
         raise RuntimeError("还没有帧状态结果（滑动投票），无法生成标注视频")
