@@ -137,6 +137,15 @@ class _WorkerHooks:
         self._e.emit({"type": "run_start", "stages": stages})
 
     def stage(self, key, label, status, index, total, elapsed=None, message="") -> None:
+        # 阶段日志由 worker 统一写入，保证和流水线日志严格按发生顺序落盘；
+        # 界面只负责刷新显示，不再异步追加，避免阶段行跑到后面的日志后面。
+        if status == "skip":
+            self._e.log(f"跳过（复用已有结果）: {label}")
+        elif status == "done":
+            suffix = f"，{elapsed} 秒" if elapsed is not None else ""
+            self._e.log(f"完成: {label}{suffix}")
+        elif status == "error":
+            self._e.log(f"失败: {label} — {message}")
         self._e.emit({
             "type": "stage", "key": key, "label": label, "status": status,
             "index": index, "total": total, "elapsed": elapsed, "message": message,
@@ -179,7 +188,7 @@ def main(job_path: str) -> int:
         from .config import PipelineConfig
         from .runner import Cancelled, run_pipeline
 
-        cfg = PipelineConfig.from_dict(job["config"])
+        cfg = PipelineConfig.from_dict(job["config"], sport=job.get("sport"))
         problems = cfg.validate()
         if problems:
             emitter.emit({"type": "error", "message": "参数不合法: " + "; ".join(problems)})

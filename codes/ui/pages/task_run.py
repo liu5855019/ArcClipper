@@ -250,19 +250,13 @@ class TaskRunMixin:
                 f"运行中 · ({index + 1}/{total}) {label}",
                 STATUS_COLORS.get(task_store.STATUS_RUNNING),
             )
-        elif status == "skip":
+        elif status in ("skip", "done"):
             self._set_busy(False)
-            self._append_log(f"跳过（复用已有结果）: {label}")
-            self._set_progress(int(100 * (index + 1) / total))
-        elif status == "done":
-            self._set_busy(False)
-            elapsed = event.get("elapsed")
-            suffix = f"，{elapsed} 秒" if elapsed is not None else ""
-            self._append_log(f"完成: {label}{suffix}")
+            self._refresh_log_view()
             self._set_progress(int(100 * (index + 1) / total))
         elif status == "error":
             self._set_busy(False)
-            self._append_log(f"失败: {label} — {event.get('message', '')}")
+            self._refresh_log_view()
         if status in ("done", "skip"):
             self._set_footer_status(
                 f"运行中 · ({index + 1}/{total}) {label}",
