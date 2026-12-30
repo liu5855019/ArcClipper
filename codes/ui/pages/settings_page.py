@@ -50,6 +50,22 @@ PARAMS_KEY = "params"
 BADMINTON_PARAMS_KEY = "badminton_params"
 
 _MODEL_FILE_FILTER = "模型文件 (*.pt *.onnx *.engine);;所有文件 (*.*)"
+_MODEL_DOWNLOAD_BUTTON_STYLE = (
+    "QPushButton{color:#cf222e; background:#ffebe9; border:1px solid #cf222e;"
+    " border-radius:4px; padding:3px 10px; font-weight:bold;}"
+    "QPushButton:hover{background:#ffd7d5;}"
+    "QPushButton:pressed{background:#ffc1bf;}"
+    "QPushButton:disabled{color:#8c959f; background:#f6f8fa;"
+    " border-color:#d0d7de; font-weight:normal;}"
+)
+_MODEL_UPDATE_BUTTON_STYLE = (
+    "QPushButton{color:#7a5200; background:#f2df9e; border:1px solid #c9a227;"
+    " border-radius:4px; padding:3px 10px; font-weight:bold;}"
+    "QPushButton:hover{background:#ecd488;}"
+    "QPushButton:pressed{background:#e4ca75;}"
+    "QPushButton:disabled{color:#8c959f; background:#f6f8fa;"
+    " border-color:#d0d7de; font-weight:normal;}"
+)
 
 
 class SettingsPageMixin:
@@ -559,6 +575,7 @@ class SettingsPageMixin:
         btn, status = self._model_widgets(kind)
         if btn is None or status is None:
             return
+        btn.setStyleSheet("")
         state = self._model_state(kind)
         label = MODEL_LABELS.get(kind, "动作预测模型")
         local_exists = self._model_local_exists(kind)
@@ -590,7 +607,8 @@ class SettingsPageMixin:
             return
         remote = state["remote"]
         if not local_exists:
-            btn.setText("下载")
+            btn.setText("下载 ●")
+            btn.setStyleSheet(_MODEL_DOWNLOAD_BUTTON_STYLE)
             if remote is not None:
                 btn.setToolTip(f"本地没有模型，点击下载 {remote_label}。")
             else:
@@ -604,13 +622,17 @@ class SettingsPageMixin:
             else:
                 status.setText(f"本地没有{label}，点击「下载」获取。")
         elif remote is not None and state["up_to_date"] is False:
-            btn.setText("更新")
+            btn.setText("更新 ●")
+            btn.setStyleSheet(_MODEL_UPDATE_BUTTON_STYLE)
             btn.setToolTip(f"发现新版本 {remote_label}，点击下载并切换。")
             if error:
                 status.setText(f"{failed}：{error}（可点击「更新」重试）")
             else:
                 current = Path(self._model_current_path(kind)).name
                 status.setText(f"发现新版本：{remote_label}（当前：{current}）")
+                status.setStyleSheet(
+                    "color:#9a6700; font-size:11px; font-weight:bold;"
+                )
         elif remote is not None and state["up_to_date"] and not error:
             btn.setText("已最新")
             btn.setToolTip("当前已是最新版本，点击可重新检查更新。")

@@ -73,7 +73,9 @@ class ParamsPanel(QScrollArea):
         self.widgets["vote_window"].setToolTip("帧状态滑动投票窗口，越大越平滑但反应越慢。")
         self._add_row(form, "vote_window", "投票窗口", self.widgets["vote_window"])
 
-        self.widgets["resize_width"] = self._spin(160, 1920, 640, step=80, suffix=" px")
+        self.widgets["resize_width"] = self._spin(
+            160, 1920, default_pipeline_config().resize_width, step=80, suffix=" px"
+        )
         self.widgets["resize_width"].setToolTip("生成标注视频时的缩放宽度。")
         self._add_row(form, "resize_width", "标注视频宽度", self.widgets["resize_width"])
 

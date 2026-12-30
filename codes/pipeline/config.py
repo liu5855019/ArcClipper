@@ -49,7 +49,7 @@ class PipelineConfig:
     device: str = "auto"           # auto / cpu / cuda:0
     vote_window: int = 7           # 帧状态滑动投票窗口
 
-    resize_width: int = 640        # 标注视频用的缩放宽度
+    resize_width: int = 1280       # 标注视频用的缩放宽度
     annotate: bool = False         # 生成带状态色条的标注视频（慢）
 
     # 球员活动区域：归一化坐标 [[x, y], ...]，4~6 个点组成的多边形，整段视频共用。

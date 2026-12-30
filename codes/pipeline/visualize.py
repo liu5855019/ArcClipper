@@ -299,7 +299,7 @@ def video_readable(path: str | Path) -> bool:
 
 
 def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, *,
-                           roi: list, width: int = 640, hooks=None,
+                           roi: list, width: int = 1280, hooks=None,
                            cancel=None) -> Path:
     """生成带人物框、选区、动作标签和帧状态的标注视频，返回输出路径。
 
