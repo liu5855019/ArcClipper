@@ -16,8 +16,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from codes.pipeline.config import ClipParams, default_pipeline_config
-from codes.pipeline.task import SPORT_TABLE_TENNIS, normalize_sport
+from codes.pipeline.config import (
+    LEGACY_BADMINTON_CLIP_FIELDS,
+    BadmintonClipParams,
+    ClipParams,
+    default_pipeline_config,
+)
+from codes.pipeline.task import SPORT_BADMINTON, SPORT_TABLE_TENNIS, normalize_sport
 from codes.ui.core.common import _make_selectable
 
 
@@ -87,15 +92,25 @@ class ParamsPanel(QScrollArea):
         return defaults
 
     def set_default_sport(self, sport: str | None) -> None:
-        """切换「恢复默认参数」使用的运动项目默认值。"""
-        self._default_sport = normalize_sport(sport)
+        """切换运动项目对应的参数默认值与回合切分字段。"""
+        normalized = normalize_sport(sport)
+        if normalized == self._default_sport:
+            return
+        self._default_sport = normalized
+        if hasattr(self, "_clip_outer"):
+            self._populate_clip()
 
-    def _build_clip(self) -> QGroupBox:
-        box = QGroupBox("回合切分")
-        form = QFormLayout(box)
-        default_clip = default_pipeline_config(self._default_sport).clip
-
-        fields = [
+    def _clip_spec(self):
+        if self._default_sport == SPORT_BADMINTON:
+            return "badminton_clip", BadmintonClipParams, [
+                ("play_min_seconds", "有效回合最短时长",
+                 "合并后回合内至少有一段连续打球达到该时长，否则整组丢弃。"),
+                ("play_gap_seconds", "回合内最大中断",
+                 "相邻打球段之间的站立间隔不超过该时长时合并为同一回合。"),
+                ("play_head_seconds", "回合前保留", "第一个打球段开始前额外保留的秒数。"),
+                ("play_tail_seconds", "回合后保留", "最后一个打球段结束后额外保留的秒数。"),
+            ]
+        return "clip", ClipParams, [
             ("serve_head_seconds", "发球前额外保留", "发球开始前再多留的秒数。"),
             ("no_fire_head_seconds", "无发球时提前量", "没检测到发球时，从打球开始前保留的秒数。"),
             ("play_tail_seconds", "打球后保留", "打球结束后再多留的秒数。"),
@@ -104,13 +119,41 @@ class ParamsPanel(QScrollArea):
             ("fire_play_gap_seconds", "发球→击球最大间隔", "发球结束到打球开始超过这个间隔，就不算同一回合。"),
             ("pre_min_seconds", "前奏段最短时长", "没检测到发球时，紧邻的『准备打球』至少持续多久才并进回合。"),
         ]
+
+    def _build_clip(self) -> QGroupBox:
+        box = QGroupBox("回合切分")
+        self._clip_outer = QVBoxLayout(box)
+        self._clip_outer.setContentsMargins(0, 0, 0, 0)
+        self._clip_container = None
+        self._clip_field_names: list[str] = []
+        self._populate_clip()
+        return box
+
+    def _populate_clip(self) -> None:
+        if self._clip_container is not None:
+            self._clip_outer.removeWidget(self._clip_container)
+            self._clip_container.setParent(None)
+            self._clip_container.deleteLater()
+        for name in self._clip_field_names:
+            self.widgets.pop(name, None)
+            self.labels.pop(name, None)
+
+        container = QWidget()
+        form = QFormLayout(container)
+        form.setContentsMargins(0, 0, 0, 0)
+        clip_key, _, fields = self._clip_spec()
+        default_clip = getattr(default_pipeline_config(self._default_sport), clip_key)
+        self._clip_field_names = []
         for name, label, tip in fields:
             widget = self._dspin(0.0, 60.0, getattr(default_clip, name), step=0.5, decimals=1, suffix=" s")
             widget.setToolTip(tip)
             self.widgets[name] = widget
             self._add_row(form, name, label, widget)
-
-        return box
+            self._clip_field_names.append(name)
+        self._clip_container = container
+        self._clip_outer.addWidget(container)
+        if hasattr(self, "reset_btn"):
+            self.set_editable(self._editable)
 
     def _build_run(self) -> QGroupBox:
         box = QGroupBox("运行")
@@ -178,13 +221,27 @@ class ParamsPanel(QScrollArea):
             elif isinstance(widget, QSpinBox):
                 data[name] = widget.value()
 
-        clip_fields = {name: data.pop(name) for name in ClipParams.__dataclass_fields__}
-        data["clip"] = clip_fields
+        clip_key, clip_cls, _ = self._clip_spec()
+        clip_fields = {
+            name: data.pop(name) for name in clip_cls.__dataclass_fields__ if name in data
+        }
+        data[clip_key] = clip_fields
         return data
 
     def apply(self, data: dict) -> None:
         data = {key: value for key, value in dict(data or {}).items() if value is not None}
-        clip = dict(data.pop("clip", {}) or {})
+        clip_key, _, _ = self._clip_spec()
+        legacy_clip = data.pop("clip", None)
+        badminton_clip = data.pop("badminton_clip", None)
+        if clip_key == "badminton_clip":
+            clip = dict(badminton_clip or {})
+            if not badminton_clip and isinstance(legacy_clip, dict):
+                # 兼容旧羽毛球模板/任务：旧参数保存在 clip 里。
+                for old_name, new_name in LEGACY_BADMINTON_CLIP_FIELDS.items():
+                    if old_name in legacy_clip:
+                        clip[new_name] = legacy_clip[old_name]
+        else:
+            clip = dict(legacy_clip or {})
         # 旧任务可能把模型路径写在参数里；模型现在由设置页统一管理，直接忽略。
         data.pop("detect_model", None)
         data.pop("action_model", None)
@@ -193,7 +250,7 @@ class ParamsPanel(QScrollArea):
         # 没写进任务配置的字段回退到默认值，避免切换视频时残留上一个视频的参数。
         defaults = self._default_config_dict()
         merged = {
-            **(defaults.get("clip") or {}),
+            **(defaults.get(clip_key) or {}),
             **clip,
             **defaults,
             **data,

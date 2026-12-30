@@ -410,7 +410,8 @@ class StartPageMixin:
 
     def _open_config(self, task_path: str, task: dict, *, new: bool) -> None:
         """打开任务的配置页（视频和运动项目已锁定，只能改选区和参数）。"""
-        cfg = PipelineConfig.from_dict(task.get("config") or {})
+        sport = task_store.task_sport(task)
+        cfg = PipelineConfig.from_dict(task.get("config") or {}, sport=sport)
         video = Path(str((task.get("video") or {}).get("path", "")))
         if not video.is_file():
             QMessageBox.warning(self, "视频不存在", f"找不到任务对应的视频：\n{video}")
@@ -426,7 +427,7 @@ class StartPageMixin:
         self._edit_task_path = task_path
         # 新任务此时还没落盘（点开始任务才保存）；编辑已有任务只放弃未保存的改动。
         self._new_task_editing = bool(new)
-        self._set_task_sport(task_store.task_sport(task))
+        self._set_task_sport(sport)
 
         roi = task.get("roi") or cfg.roi or []
         if MIN_ROI_POINTS <= len(roi) <= MAX_ROI_POINTS:
@@ -519,7 +520,7 @@ class StartPageMixin:
             return
 
         info = probe_video(video) or {}
-        cfg = PipelineConfig.from_dict(self._params_template_for_sport(sport))
+        cfg = PipelineConfig.from_dict(self._params_template_for_sport(sport), sport=sport)
         self._apply_global_models(cfg, sport)
         cfg.video_path = str(video)
         cfg.work_dir = str(work)
@@ -774,7 +775,7 @@ class StartPageMixin:
 
         out_root = self._out_root()
         sport = self._current_sport()
-        cfg = PipelineConfig.from_dict(self.task_params.values())
+        cfg = PipelineConfig.from_dict(self.task_params.values(), sport=sport)
         self._apply_global_models(cfg, sport)
         cfg.video_path = str(self._video)
         cfg.work_dir = str(resolve_work_dir(out_root, self._video))
@@ -831,7 +832,9 @@ class StartPageMixin:
         task["roi"] = self.roi_editor.points()
         task["roi_frame"] = self.roi_editor.frame_state()
         try:
-            task["config"] = PipelineConfig.from_dict(self.task_params.values()).to_dict()
+            task["config"] = PipelineConfig.from_dict(
+                self.task_params.values(), sport=self._current_sport()
+            ).to_dict()
         except (TypeError, ValueError):
             pass
         try:

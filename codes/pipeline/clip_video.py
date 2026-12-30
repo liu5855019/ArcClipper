@@ -1,6 +1,7 @@
 # codes/pipeline/clip_video.py
-# 根据 players json 中每帧的 frame_state 分段乒乓球回合。
-# 回合规则:
+# 根据 players json 中每帧的 frame_state 分段回合：乒乓球走发球/打球逻辑，
+# 羽毛球只看 play_ball（见 detect_rallies_badminton）。
+# 乒乓球回合规则:
 #   1. 找连续的 play_ball 段 (时长 >= play_min_seconds), 只要满足即视为有效回合, 必定保留
 #   2. 向前回溯最近的 fire_ball 段 (允许中间夹 pre_play_ball/pick_ball)
 #   3. 若 fire_ball 结束与 play_ball 开始间隔 <= fire_play_gap_seconds, 则把发球并入回合
@@ -28,6 +29,7 @@ FIRE_PLAY_GAP_SECONDS = 2.0
 PRE_MIN_SECONDS = 1.0
 # ======================================================================================
 
+import csv
 import json
 import re
 import shutil
@@ -39,6 +41,8 @@ from pathlib import Path
 import cv2
 
 from codes.pipeline.clip import SEGMENT_AUDIO_BITRATE
+from codes.pipeline.config import BadmintonClipParams, ClipParams
+from codes.pipeline.task import SPORT_BADMINTON, normalize_sport
 from codes.tools.video_utils import (
     CREATE_NO_WINDOW,
     ffmpeg_path,
@@ -78,10 +82,10 @@ def find_runs(timeline):
     return runs
 
 
-def detect_rallies(timeline, play_min_seconds=PLAY_MIN_SECONDS, fire_play_gap_seconds=FIRE_PLAY_GAP_SECONDS,
-                   pre_min_seconds=PRE_MIN_SECONDS,
-                   serve_head_seconds=SERVE_HEAD_SECONDS, play_tail_seconds=PLAY_TAIL_SECONDS,
-                   max_fire_seconds=MAX_FIRE_SECONDS, no_fire_head_seconds=NO_FIRE_HEAD_SECONDS):
+def detect_rallies_table_tennis(timeline, play_min_seconds=PLAY_MIN_SECONDS, fire_play_gap_seconds=FIRE_PLAY_GAP_SECONDS,
+                                pre_min_seconds=PRE_MIN_SECONDS,
+                                serve_head_seconds=SERVE_HEAD_SECONDS, play_tail_seconds=PLAY_TAIL_SECONDS,
+                                max_fire_seconds=MAX_FIRE_SECONDS, no_fire_head_seconds=NO_FIRE_HEAD_SECONDS):
     runs = find_runs(timeline)
     rallies = []  # (start_sec, end_sec, fire_start, fire_end, play_start, play_end)
     # 遍历每个 run, 抽出足长的 play_ball 段(时长 >= play_min_seconds), 再为它回溯发球段
@@ -139,8 +143,104 @@ def detect_rallies(timeline, play_min_seconds=PLAY_MIN_SECONDS, fire_play_gap_se
     return out
 
 
+def detect_rallies_badminton(timeline, play_min_seconds=2.0, play_gap_seconds=1.0,
+                             play_head_seconds=2.0, play_tail_seconds=1.5):
+    """羽毛球回合切分：只看 play_ball 段，不处理发球/前奏。
+
+    规则:
+    1. 相邻 play_ball 段之间 standup 间隔 <= play_gap_seconds 时合并为同组；
+    2. 组内至少有一段连续 play_ball 时长 >= play_min_seconds，否则整组丢弃；
+    3. start = 组内首个 play_ball 开始 - play_head_seconds，
+       end = 组内最后一个 play_ball 结束 + play_tail_seconds。
+    返回结构与乒乓球一致；羽毛球的发球字段为 None。
+    """
+    runs = find_runs(timeline)
+    groups = []  # [first_play_start, last_play_end, max_continuous_play_duration]
+    for state, play_s, play_e in runs:
+        if state != "play_ball":
+            continue
+        duration = play_e - play_s
+        if groups and play_s - groups[-1][1] <= play_gap_seconds:
+            group = groups[-1]
+            group[1] = max(group[1], play_e)
+            group[2] = max(group[2], duration)
+        else:
+            groups.append([play_s, play_e, duration])
+
+    out = []
+    for play_s, play_e, max_run in groups:
+        if max_run < play_min_seconds:
+            continue
+        start = max(0.0, play_s - play_head_seconds)
+        end = play_e + play_tail_seconds
+        out.append((start, end, None, None, play_s, play_e))
+    return out
+
+
+# 兼容旧的调用方；乒乓球逻辑保留在 detect_rallies_table_tennis。
+detect_rallies = detect_rallies_table_tennis
+
+
+def detect_rallies_for_sport(timeline, sport, clip_params=None, badminton_clip_params=None):
+    """按运动项目分发回合检测，参数分别来自 ClipParams / BadmintonClipParams。"""
+    if normalize_sport(sport) == SPORT_BADMINTON:
+        params = badminton_clip_params or BadmintonClipParams()
+        return detect_rallies_badminton(
+            timeline,
+            play_min_seconds=params.play_min_seconds,
+            play_gap_seconds=params.play_gap_seconds,
+            play_head_seconds=params.play_head_seconds,
+            play_tail_seconds=params.play_tail_seconds,
+        )
+    params = clip_params or ClipParams()
+    return detect_rallies_table_tennis(
+        timeline,
+        play_min_seconds=params.play_min_seconds,
+        fire_play_gap_seconds=params.fire_play_gap_seconds,
+        pre_min_seconds=params.pre_min_seconds,
+        serve_head_seconds=params.serve_head_seconds,
+        play_tail_seconds=params.play_tail_seconds,
+        max_fire_seconds=params.max_fire_seconds,
+        no_fire_head_seconds=params.no_fire_head_seconds,
+    )
+
+
 def to_time_str(sec):
     return f"{int(sec // 60):02d}:{sec % 60:05.2f}"
+
+
+def _to_time_ms(sec):
+    """把秒格式化为 分:秒.毫秒，例如 00:03.010。"""
+    total_ms = max(0, round(float(sec) * 1000))
+    minutes, rem_ms = divmod(total_ms, 60_000)
+    seconds, ms = divmod(rem_ms, 1000)
+    return f"{minutes:02d}:{seconds:02d}.{ms:03d}"
+
+
+def write_rallies_report(out_path, rallies):
+    """写出回合/分段结果 CSV：类型、序号、开始时间、结束时间、持续时间。
+
+    回合为 detect_rallies 返回的原始候选回合；分段为按重叠合并后实际剪出的区间。
+    """
+    segments = merge_intervals(rallies)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["类型", "序号", "开始时间", "结束时间", "持续时间"])
+        for kind, items in (("回合", rallies), ("分段", segments)):
+            for index, item in enumerate(items, start=1):
+                start, end = float(item[0]), float(item[1])
+                writer.writerow([
+                    kind,
+                    index,
+                    _to_time_ms(start),
+                    _to_time_ms(end),
+                    _to_time_ms(end - start),
+                ])
+    tmp.replace(out_path)
+    return out_path
 
 
 def detect_target_bitrate(video_path):
@@ -276,7 +376,9 @@ def clip_segments(video_path, rallies, out_dir, maxrate, bufsize):
 
     使用合并后的连续区间, 因此分段数量与最终合并视频一一对应。
     """
+    rally_count = len(rallies)
     rallies = merge_intervals(rallies)
+    print(f"共 {rally_count} 个回合，{len(rallies)} 个分段")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     # 清掉上一次的分段和临时文件, 避免合并后段数变少时残留旧文件
@@ -295,7 +397,11 @@ def clip_segments(video_path, rallies, out_dir, maxrate, bufsize):
         if sub_ok.returncode == 0 and part.is_file() and part.stat().st_size > 0:
             part.replace(out)
             saved.append(str(out))
-            print(f"[{i:03d}] {to_time_str(s)} - {to_time_str(e)} ({dur:5.2f}s)  {s:.2f}-{e:.2f}s  发球{fs:.2f}-{fe:.2f} 打球{ps:.2f}-{pe:.2f}")
+            if fs is None:
+                detail = f"打球{ps:.2f}-{pe:.2f}"
+            else:
+                detail = f"发球{fs:.2f}-{fe:.2f} 打球{ps:.2f}-{pe:.2f}"
+            print(f"[{i:03d}] {to_time_str(s)} - {to_time_str(e)} ({dur:5.2f}s)  {detail}")
         else:
             part.unlink(missing_ok=True)
             detail = (sub_ok.stderr or "").strip()[-300:] or "输出文件为空"

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from codes.pipeline.config import SPORT_CLIP_DEFAULTS, PipelineConfig
+from codes.pipeline.config import PipelineConfig, default_pipeline_config
 from codes.pipeline.paths import (
     default_badminton_action_model,
     default_detect_model,
@@ -1109,10 +1109,13 @@ class SettingsPageMixin:
                 )
         else:
             # 升级时把当前的乒乓球参数模板复制一份作为羽毛球参数模板；
-            # 羽毛球有独立默认值的字段使用羽毛球默认值。
+            # 回合切分参数使用羽毛球自己的默认值。
             copied = dict(self._params_committed)
-            copied["clip"] = dict(copied.get("clip") or {})
-            copied["clip"].update(SPORT_CLIP_DEFAULTS.get(SPORT_BADMINTON, {}))
+            copied.pop("clip", None)
+            copied.pop("badminton_clip", None)
+            copied["badminton_clip"] = default_pipeline_config(
+                SPORT_BADMINTON
+            ).to_dict()["badminton_clip"]
             self.badminton_params.apply(copied)
             self._badminton_params_committed = self.badminton_params.values()
             self.settings.setValue(

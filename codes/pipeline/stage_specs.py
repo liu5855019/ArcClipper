@@ -17,9 +17,9 @@ STAGE_LABELS = {
     "frame": "帧状态",
     "smooth": "状态平滑",
     "vote": "滑动投票",
-    "annotate": "标注视频",
     "segments": "回合分段",
     "merge": "合成成片",
+    "annotate": "标注视频",
 }
 STAGE_SPECS = list(STAGE_LABELS.items())
 
@@ -76,6 +76,10 @@ def merged_video_path(work: Path, stem: str) -> Path:
 
 def segments_dir(work: Path) -> Path:
     return Path(work) / SEGMENTS_DIR_NAME
+
+
+def rallies_csv_path(work: Path, stem: str) -> Path:
+    return Path(work) / f"{stem}_rallies.csv"
 
 
 def frame_dirs(work: Path) -> list[Path]:

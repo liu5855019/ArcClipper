@@ -8,13 +8,11 @@ from pathlib import Path
 
 TASK_NAME = "task.json"
 
-# 羽毛球回合切分默认值覆盖：有效回合最短时长 2s、打球后保留 1.5s。
-# 乒乓球继续使用 ClipParams 的基础默认值（0.5s / 1.0s）。
-SPORT_CLIP_DEFAULTS = {
-    "badminton": {
-        "play_min_seconds": 2.0,
-        "play_tail_seconds": 1.5,
-    },
+# 旧羽毛球配置把参数放在 clip 里，编辑/读取时映射到新的 badminton_clip。
+LEGACY_BADMINTON_CLIP_FIELDS = {
+    "play_min_seconds": "play_min_seconds",
+    "play_tail_seconds": "play_tail_seconds",
+    "no_fire_head_seconds": "play_head_seconds",
 }
 
 # 选区多边形的顶点数范围：用户可以在界面上选 4 / 5 / 6 个点。
@@ -24,7 +22,7 @@ MAX_ROI_POINTS = 6
 
 @dataclass
 class ClipParams:
-    """回合切分参数，对应 clip_video.py 顶部的常量。"""
+    """乒乓球回合切分参数，对应 clip_video.py 顶部的常量。"""
 
     serve_head_seconds: float = 1.5       # 发球前额外保留
     no_fire_head_seconds: float = 2.0     # 没检测到发球时，打球前保留
@@ -33,6 +31,16 @@ class ClipParams:
     play_min_seconds: float = 0.5         # 有效回合的最短打球时长
     fire_play_gap_seconds: float = 2.0    # 发球结束到打球开始的最大间隔
     pre_min_seconds: float = 1.0          # 无发球时，前奏段的最短时长
+
+
+@dataclass
+class BadmintonClipParams:
+    """羽毛球回合切分参数（只看 play_ball / standup）。"""
+
+    play_min_seconds: float = 2.0         # 有效回合内至少一段连续打球达到该时长
+    play_gap_seconds: float = 1.0         # 同一回合允许的 standup 中断时长
+    play_head_seconds: float = 2.0        # 回合开始前额外保留
+    play_tail_seconds: float = 1.5        # 回合结束后额外保留
 
 
 @dataclass
@@ -57,24 +65,37 @@ class PipelineConfig:
     roi: list[list[float]] = field(default_factory=list)
 
     clip: ClipParams = field(default_factory=ClipParams)
+    badminton_clip: BadmintonClipParams = field(default_factory=BadmintonClipParams)
 
     # ---------- 序列化 ----------
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> PipelineConfig:
+    def from_dict(cls, data: dict, sport: str | None = None) -> PipelineConfig:
         data = dict(data or {})
         # 兼容旧任务：原来的姿态模型字段改名为检测模型。
         if not data.get("detect_model") and data.get("pose_model"):
             data["detect_model"] = data["pose_model"]
         clip_data = data.pop("clip", None) or {}
-        known = {f.name for f in fields(cls)} - {"clip"}
+        badminton_clip_data = data.pop("badminton_clip", None)
+        known = {f.name for f in fields(cls)} - {"clip", "badminton_clip"}
         kwargs = {k: v for k, v in data.items() if k in known}
         cfg = cls(**kwargs)
         if clip_data:
             clip_known = {f.name for f in fields(ClipParams)}
             cfg.clip = ClipParams(**{k: v for k, v in clip_data.items() if k in clip_known})
+        if badminton_clip_data is None and clip_data and _is_badminton(sport):
+            badminton_clip_data = {
+                new_key: clip_data[old_key]
+                for old_key, new_key in LEGACY_BADMINTON_CLIP_FIELDS.items()
+                if old_key in clip_data
+            }
+        if badminton_clip_data:
+            badminton_known = {f.name for f in fields(BadmintonClipParams)}
+            cfg.badminton_clip = BadmintonClipParams(**{
+                k: v for k, v in badminton_clip_data.items() if k in badminton_known
+            })
         return cfg
 
     # ---------- 校验 ----------
@@ -115,6 +136,10 @@ class PipelineConfig:
             ("最短回合", self.clip.play_min_seconds),
             ("发球-击球间隔", self.clip.fire_play_gap_seconds),
             ("发球前奏最短", self.clip.pre_min_seconds),
+            ("羽毛球有效回合最短时长", self.badminton_clip.play_min_seconds),
+            ("羽毛球回合内最大中断", self.badminton_clip.play_gap_seconds),
+            ("羽毛球回合前保留", self.badminton_clip.play_head_seconds),
+            ("羽毛球回合后保留", self.badminton_clip.play_tail_seconds),
         ):
             if value < 0:
                 problems.append(f"{label}不能为负数")
@@ -133,12 +158,14 @@ class PipelineConfig:
 
 
 def default_pipeline_config(sport: str | None = None) -> PipelineConfig:
-    """按运动项目生成默认配置；sport 使用规范化后的标识。"""
-    cfg = PipelineConfig()
-    overrides = SPORT_CLIP_DEFAULTS.get(str(sport or "").strip().lower(), {})
-    for name, value in overrides.items():
-        setattr(cfg.clip, name, value)
-    return cfg
+    """生成默认配置；乒乓球/羽毛球回合参数分别使用 clip / badminton_clip 默认值。"""
+    return PipelineConfig()
+
+
+def _is_badminton(sport) -> bool:
+    if not isinstance(sport, str):
+        return False
+    return sport.strip().lower() in ("badminton", "羽毛球")
 
 
 def _looks_like_path(value: str) -> bool:

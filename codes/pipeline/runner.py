@@ -23,6 +23,7 @@ from .stage_specs import (
     merged_video_path,
     players_json_path,
     predict_json_path,
+    rallies_csv_path,
     segments_dir,
     smooth_json_path,
     stage_keys,
@@ -89,6 +90,10 @@ class Context:
     @property
     def segments_dir(self) -> Path:
         return segments_dir(self.work)
+
+    @property
+    def rallies_csv(self) -> Path:
+        return rallies_csv_path(self.work, self.stem)
 
 
 # --------------------------------------------------------------------------
@@ -394,6 +399,11 @@ def _run_annotate(ctx: Context, hooks: Hooks, cancel) -> None:
     if not ctx.cfg.roi:
         raise RuntimeError("没有设置选区，无法生成标注视频")
     hooks.log(f"生成标注视频（宽 {ctx.cfg.resize_width}px，人物框 + 选区 + 动作）…")
+    if not ctx.rallies_csv.is_file():
+        try:
+            _save_rallies_report(ctx, hooks, _timeline_rallies(ctx))
+        except Exception as exc:  # noqa: BLE001 - 结果文件失败不影响标注
+            hooks.log(f"生成回合结果文件失败（不影响标注）: {exc}", "warning")
     render_annotated_video(
         ctx.cfg.video_path,
         ctx.work,
@@ -406,17 +416,10 @@ def _run_annotate(ctx: Context, hooks: Hooks, cancel) -> None:
     hooks.log(f"标注视频已生成: {ctx.annotated_mp4}")
 
 
-def _run_segments(ctx: Context, hooks: Hooks, cancel) -> None:
-    """回合分段：只切出每个回合的独立片段，成片留给「合成成片」阶段。"""
-    from .clip_video import (
-        clip_segments,
-        detect_rallies,
-        detect_target_bitrate,
-        load_state_timeline,
-    )
+def _timeline_rallies(ctx: Context):
+    """按当前运动项目和参数从投票结果计算候选回合列表。"""
+    from .clip_video import detect_rallies_for_sport, load_state_timeline
 
-    _check_cancel(cancel)
-    c = ctx.cfg.clip
     fps = ctx.fps
     if not fps:
         import cv2
@@ -424,19 +427,34 @@ def _run_segments(ctx: Context, hooks: Hooks, cancel) -> None:
         cap = cv2.VideoCapture(ctx.cfg.video_path)
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         cap.release()
-
-    hooks.log("正在按回合切分视频…")
     timeline = load_state_timeline(str(ctx.vote_json), fps)
-    rallies = detect_rallies(
+    return detect_rallies_for_sport(
         timeline,
-        play_min_seconds=c.play_min_seconds,
-        fire_play_gap_seconds=c.fire_play_gap_seconds,
-        pre_min_seconds=c.pre_min_seconds,
-        serve_head_seconds=c.serve_head_seconds,
-        play_tail_seconds=c.play_tail_seconds,
-        max_fire_seconds=c.max_fire_seconds,
-        no_fire_head_seconds=c.no_fire_head_seconds,
+        ctx.sport,
+        clip_params=ctx.cfg.clip,
+        badminton_clip_params=ctx.cfg.badminton_clip,
     )
+
+
+def _save_rallies_report(ctx: Context, hooks: Hooks, rallies) -> None:
+    from .clip_video import write_rallies_report
+
+    try:
+        write_rallies_report(ctx.rallies_csv, rallies)
+    except OSError as exc:
+        hooks.log(f"保存回合结果文件失败（不影响裁剪）: {exc}", "warning")
+        return
+    hooks.log(f"回合结果文件已保存: {ctx.rallies_csv}")
+
+
+def _run_segments(ctx: Context, hooks: Hooks, cancel) -> None:
+    """回合分段：只切出每个回合的独立片段，成片留给「合成成片」阶段。"""
+    from .clip_video import clip_segments, detect_target_bitrate
+
+    _check_cancel(cancel)
+    hooks.log("正在按回合切分视频…")
+    rallies = _timeline_rallies(ctx)
+    _save_rallies_report(ctx, hooks, rallies)
     hooks.log(f"检测到 {len(rallies)} 个回合")
     if not rallies:
         raise RuntimeError("没有检测到可剪辑的回合，可以试着调小「最短回合时长」或降低置信度")
@@ -465,28 +483,8 @@ def _run_merge(ctx: Context, hooks: Hooks, cancel) -> None:
 
 def _count_rallies(ctx: Context, hooks: Hooks) -> int | None:
     """统计回合数：复用 clip_video 的时间线逻辑，纯 JSON 计算，很快。"""
-    from .clip_video import detect_rallies, load_state_timeline
-
     try:
-        fps = ctx.fps
-        if not fps:
-            import cv2
-
-            cap = cv2.VideoCapture(ctx.cfg.video_path)
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            cap.release()
-        c = ctx.cfg.clip
-        timeline = load_state_timeline(str(ctx.vote_json), fps)
-        return len(detect_rallies(
-            timeline,
-            play_min_seconds=c.play_min_seconds,
-            fire_play_gap_seconds=c.fire_play_gap_seconds,
-            pre_min_seconds=c.pre_min_seconds,
-            serve_head_seconds=c.serve_head_seconds,
-            play_tail_seconds=c.play_tail_seconds,
-            max_fire_seconds=c.max_fire_seconds,
-            no_fire_head_seconds=c.no_fire_head_seconds,
-        ))
+        return len(_timeline_rallies(ctx))
     except Exception as exc:  # noqa: BLE001 - 统计失败不影响任务结果
         hooks.log(f"统计回合数失败（不影响裁剪）: {exc}")
         return None
@@ -541,20 +539,20 @@ def _stage_defs(cfg: PipelineConfig) -> list[StageDef]:
             lambda c: _ready_json(c.vote_json),
             lambda c: [c.vote_json],
         ),
-        "annotate": StageDef(
-            "annotate", stage_label("annotate"), _run_annotate,
-            lambda c: _ready_video(c.annotated_mp4),
-            lambda c: [c.annotated_mp4],
-        ),
         "segments": StageDef(
             "segments", stage_label("segments"), _run_segments,
             _ready_segments,
-            lambda c: [c.segments_dir],
+            lambda c: [c.segments_dir, c.rallies_csv],
         ),
         "merge": StageDef(
             "merge", stage_label("merge"), _run_merge,
             _ready_merge,
             lambda c: [c.merged_mp4],
+        ),
+        "annotate": StageDef(
+            "annotate", stage_label("annotate"), _run_annotate,
+            lambda c: _ready_video(c.annotated_mp4),
+            lambda c: [c.annotated_mp4],
         ),
     }
     return [defs[key] for key in stage_keys(bool(cfg.annotate))]
@@ -566,8 +564,8 @@ def _stage_defs(cfg: PipelineConfig) -> list[StageDef]:
 def run_pipeline(cfg: PipelineConfig, hooks: Hooks | None = None, cancel=None,
                  sport: str | None = None) -> dict:
     hooks = hooks or Hooks()
-    cfg = PipelineConfig.from_dict(cfg.to_dict())  # 深拷贝，避免调用方后续修改
     sport = normalize_sport(sport)
+    cfg = PipelineConfig.from_dict(cfg.to_dict(), sport=sport)  # 深拷贝，避免调用方后续修改
 
     problems = cfg.validate()
     if problems:
@@ -626,6 +624,11 @@ def run_pipeline(cfg: PipelineConfig, hooks: Hooks | None = None, cancel=None,
 
     segments = [path for path in _segment_files(work) if _ready_video(path)]
     rallies = _count_rallies(ctx, hooks)
+    if rallies is not None and not ctx.rallies_csv.is_file():
+        try:
+            _save_rallies_report(ctx, hooks, _timeline_rallies(ctx))
+        except Exception as exc:  # noqa: BLE001 - 结果文件失败不影响任务结果
+            hooks.log(f"生成回合结果文件失败（不影响任务结果）: {exc}", "warning")
     return {
         "work_dir": str(work),
         "output": str(ctx.merged_mp4) if _ready_video(ctx.merged_mp4) else None,

@@ -234,8 +234,9 @@ class TaskDetailPageMixin(TaskExportMixin):
             QMessageBox.warning(self, "视频不存在", f"找不到任务对应的视频：\n{video_path}")
             return
 
-        cfg = PipelineConfig.from_dict(task.get("config") or {})
-        self._apply_global_models(cfg, task_store.task_sport(task))
+        sport = task_store.task_sport(task)
+        cfg = PipelineConfig.from_dict(task.get("config") or {}, sport=sport)
+        self._apply_global_models(cfg, sport)
         cfg.video_path = video_path
         cfg.work_dir = str(Path(self._detail_task_path).parent)
         roi = task.get("roi") or cfg.roi
