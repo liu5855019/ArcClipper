@@ -123,7 +123,8 @@ class TaskExportMixin:
             return
         work = Path(self._detail_task_path).parent
         stem = _task_stem(task)
-        out_dir = dataset_dir(self._out_root(), work.name, task_store.task_sport(task))
+        sport = task_store.task_sport(task)
+        out_dir = dataset_dir(self._out_root(), work.name, sport)
         if out_dir.exists():
             QMessageBox.information(
                 self, "导出数据集",
@@ -145,7 +146,7 @@ class TaskExportMixin:
         if mode is None:
             return
 
-        thread = _ExportThread(action_source, out_dir, stem, self, mode=mode)
+        thread = _ExportThread(action_source, out_dir, stem, self, mode=mode, sport=sport)
         self._export_thread = thread
         self._refresh_export_buttons()
         self._set_footer_status(
@@ -257,7 +258,9 @@ class TaskExportMixin:
             regenerate_labels_from_action(export_dir)
         except OSError as exc:
             QMessageBox.warning(self, "生成 labels.json 失败", str(exc))
-        dialog = PlayersEditorDialog(export_dir, self)
+        dialog = PlayersEditorDialog(
+            export_dir, self, sport=task_store.task_sport(task)
+        )
         if dialog.is_empty():
             dialog.save_if_dirty()
             dialog.deleteLater()

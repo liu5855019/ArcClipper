@@ -209,7 +209,9 @@ class DatasetSummaryDialog(QDialog):
             table.setItem(total_row, column, item)
 
     def _browse_action(self, action: str) -> None:
-        dialog = DatasetActionBrowserDialog(self._export_dir, action, self)
+        dialog = DatasetActionBrowserDialog(
+            self._export_dir, action, self, sport=self._sport
+        )
         dialog.exec()
         dialog.deleteLater()
         self._refresh()

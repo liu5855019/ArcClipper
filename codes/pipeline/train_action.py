@@ -41,9 +41,9 @@ from typing import Any
 
 from .export_dataset import (
     ACTION_ZH,
-    ACTIONS,
     IMAGE_SUFFIXES,
     RECOMMENDED_RATIOS,
+    actions_for_sport,
     dataset_counts,
     dataset_root,
     dataset_sport_from_path,
@@ -76,13 +76,9 @@ DEFAULT_COS_LR = True
 OPTIMIZER = "AdamW"
 MIN_TOTAL_IMAGES = 4
 MIN_CLASS_IMAGES = 2
-# 各运动项目的训练类别集合与推荐比例（互相独立，不混用）：
+# 各运动项目的训练类别集合见 export_dataset.SPORT_ACTIONS（互相独立，不混用）：
 # - 乒乓球保持 5 类（发球、打球、准备打球、站立、其他）；
 # - 羽毛球训练只使用 3 类：打球、站立、其他，推荐占比 34% / 33% / 33%。
-SPORT_ACTIONS: dict[str, tuple[str, ...]] = {
-    SPORT_TABLE_TENNIS: tuple(ACTIONS),
-    SPORT_BADMINTON: ("play_ball", "standup", "other"),
-}
 SPORT_RECOMMENDED_RATIOS: dict[str, dict[str, float]] = {
     SPORT_TABLE_TENNIS: dict(RECOMMENDED_RATIOS),
     SPORT_BADMINTON: {
@@ -103,11 +99,6 @@ SPORT_LEGACY_ACTION_DIRS: dict[str, dict[str, str]] = {
         "pre_play_ball": "standup",
     },
 }
-
-
-def actions_for_sport(sport: str = DEFAULT_SPORT) -> tuple[str, ...]:
-    """返回指定运动项目的训练类别顺序。"""
-    return SPORT_ACTIONS[normalize_sport(sport)]
 
 
 def recommended_ratios_for_sport(sport: str = DEFAULT_SPORT) -> dict[str, float]:

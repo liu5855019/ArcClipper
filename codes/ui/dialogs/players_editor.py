@@ -10,10 +10,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QLabel, QMessageBox
+from PySide6.QtWidgets import QLabel
 
 from codes.pipeline.dataset_records import (
-    ensure_action_folders,
     load_action_records_state,
     load_root_records,
 )
@@ -29,10 +28,17 @@ from codes.ui.dialogs.dataset_image_dialog import DatasetImageEditorDialog
 class DatasetActionBrowserDialog(DatasetImageEditorDialog):
     """浏览某个分类文件夹下的裁剪图，可改分类或删除，布局与编辑数据集一致。"""
 
-    def __init__(self, export_dir: str | Path, action: str, parent=None) -> None:
+    def __init__(
+        self,
+        export_dir: str | Path,
+        action: str,
+        parent=None,
+        *,
+        sport: str | None = None,
+    ) -> None:
         self._action = action
         self._folder = Path(export_dir) / action
-        super().__init__(export_dir, parent)
+        super().__init__(export_dir, parent, sport=sport)
 
     def _load_records(self) -> None:
         self._labels, self._pending, self._dirty = load_action_records_state(
@@ -89,10 +95,6 @@ class PlayersEditorDialog(DatasetImageEditorDialog):
     """编辑数据集根目录下待确认的裁剪图，关闭时统一写回 labels.json。"""
 
     def _load_records(self) -> None:
-        try:
-            ensure_action_folders(self._export_dir)
-        except OSError as exc:
-            QMessageBox.warning(self, "创建文件夹失败", str(exc))
         self._labels, self._pending, self._dirty = load_root_records(self._export_dir)
 
     def is_empty(self) -> bool:

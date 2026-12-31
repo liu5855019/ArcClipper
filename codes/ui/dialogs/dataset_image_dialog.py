@@ -18,14 +18,16 @@ from PySide6.QtWidgets import (
 
 from codes.pipeline.export_dataset import (
     ACTION_ZH,
-    ACTIONS,
     TODO_DIR,
+    actions_for_sport,
+    dataset_sport_from_path,
     delete_label,
     has_prediction,
     label_filename,
     move_label,
     save_labels,
 )
+from codes.pipeline.task import normalize_sport
 from codes.ui.core.common import _make_selectable
 from codes.ui.widgets.controls import _ImageView
 
@@ -44,9 +46,19 @@ _ACTION_BUTTON_HEIGHT = 50
 class DatasetImageEditorDialog(QDialog):
     """逐张查看/编辑数据集图片的公共基类；子类决定记录来源与显示文案。"""
 
-    def __init__(self, export_dir: str | Path, parent=None) -> None:
+    def __init__(
+        self,
+        export_dir: str | Path,
+        parent=None,
+        *,
+        sport: str | None = None,
+    ) -> None:
         super().__init__(parent)
         self._export_dir = Path(export_dir)
+        self._sport = normalize_sport(
+            sport if sport else dataset_sport_from_path(self._export_dir)
+        )
+        self._actions = actions_for_sport(self._sport)
         self._labels: list[dict] = []
         self._pending: list[dict] = []
         self._index = 0
@@ -171,7 +183,7 @@ class DatasetImageEditorDialog(QDialog):
         self.conf_label.setStyleSheet("font-size:13px;")
         action_col.addWidget(self.conf_label)
         action_col.addSpacing(8)
-        for index, action in enumerate(ACTIONS, start=1):
+        for index, action in enumerate(self._actions, start=1):
             button = QPushButton(f"{index} {ACTION_ZH.get(action, action)}")
             button.setToolTip(f"{action}（快捷键 {index}）")
             button.setFixedSize(_ACTION_COL_WIDTH, _ACTION_BUTTON_HEIGHT)
@@ -192,7 +204,7 @@ class DatasetImageEditorDialog(QDialog):
     def _reserved_class_texts(self) -> list[str]:
         """估算分类标题区最大高度用的候选文案，避免切换图片时按钮上下跳动。"""
         records: list[dict | None] = [
-            {"action": action, "action_conf": 0.0} for action in ACTIONS
+            {"action": action, "action_conf": 0.0} for action in self._actions
         ]
         records.extend([
             {"action": TODO_DIR, "action_conf": None},
@@ -227,7 +239,7 @@ class DatasetImageEditorDialog(QDialog):
     def _bind_shortcuts(self) -> None:
         self._bind("Left", lambda: self._go(-1))
         self._bind("Right", lambda: self._go(1))
-        for index, action in enumerate(ACTIONS, start=1):
+        for index, action in enumerate(self._actions, start=1):
             self._bind(str(index), lambda a=action: self._apply_action(a))
         self._bind("Delete", self._delete_current)
 

@@ -52,13 +52,6 @@ def image_files(folder: Path) -> list[Path]:
         return []
 
 
-def ensure_action_folders(export_dir: str | Path) -> None:
-    """把五个动作文件夹建好，归类时直接往里放。失败时抛 OSError。"""
-    folder = Path(export_dir)
-    for action in ACTIONS:
-        (folder / action).mkdir(parents=True, exist_ok=True)
-
-
 def _dataset_image_names(export_dir: Path) -> set[str]:
     """扫描数据集所有目录（含根目录、动作文件夹、todo、_duplicates）的图片文件名。"""
     names: set[str] = set()

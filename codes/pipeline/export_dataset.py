@@ -42,8 +42,12 @@ CONFIDENCE_THRESHOLD = 0.9
 
 Progress = Callable[[int, int], None]
 
-# 编辑界面固定的动作类别，other 用于人工归到无法判断的图片。
+# 乒乓球编辑/训练使用的动作类别；羽毛球训练与编辑只使用 3 类。
 ACTIONS = ("fire_ball", "play_ball", "pre_play_ball", "standup", "other")
+SPORT_ACTIONS: dict[str, tuple[str, ...]] = {
+    SPORT_TABLE_TENNIS: tuple(ACTIONS),
+    SPORT_BADMINTON: ("play_ball", "standup", "other"),
+}
 ACTION_ZH = {
     "fire_ball": "发球",
     "play_ball": "打球",
@@ -63,6 +67,11 @@ RECOMMENDED_RATIOS = {
 }
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+
+def actions_for_sport(sport: str = DEFAULT_SPORT) -> tuple[str, ...]:
+    """返回指定运动项目的正式动作类别顺序。"""
+    return SPORT_ACTIONS[normalize_sport(sport)]
 
 
 def action_label(action: str) -> str:
@@ -386,15 +395,19 @@ def export_players(
     cancelled: Callable[[], bool] | None = None,
     mode: str = "direct",
     min_conf: float = CONFIDENCE_THRESHOLD,
+    sport: str = DEFAULT_SPORT,
 ) -> dict:
     """从动作分类结果导出每帧每名运动员的裁剪图和 labels.json 到数据集目录。
 
+    导出时就按运动项目建好全部动作文件夹（乒乓球 5 个、羽毛球 3 个）。
     mode="direct" 全部放在数据集根目录待编辑；"predicted" 按预测动作放进
     对应动作文件夹，无法识别预测的留在根目录；"confident" 只把可信度大于
     min_conf 且预测动作有效的图片放进对应动作文件夹，其余留在根目录待编辑。
     """
     if mode not in EXPORT_MODES:
         raise ValueError(f"未知导出模式：{mode}")
+    sport = normalize_sport(sport)
+    actions = actions_for_sport(sport)
     action_source = Path(action_source)
     out_dir = Path(out_dir)
     if not action_source.is_file():
@@ -418,6 +431,8 @@ def export_players(
     # 取消/失败时只清掉本次新建的视频目录，保留其它视频的结果
     # （out_dir 创建前已确认不存在，所以这里删除是安全的）。
     try:
+        for action in actions:
+            (out_dir / _safe_dir_name(action)).mkdir(parents=True, exist_ok=True)
         for index, frame in enumerate(frames):
             if cancelled is not None and cancelled():
                 raise _Cancelled
@@ -429,7 +444,7 @@ def export_players(
                 if cancelled is not None and cancelled():
                     raise _Cancelled
                 action = person.get("action")
-                action_known = isinstance(action, str) and action in ACTIONS
+                action_known = isinstance(action, str) and action in actions
                 conf = person.get("action_conf")
                 pid = _person_id(person, person_index)
                 if img is None:
@@ -486,6 +501,7 @@ def export_players(
         "saved": len(labels),
         "total": total,
         "mode": mode,
+        "sport": sport,
         "filed": filed,
         "skipped_no_image": skipped_no_image,
         "skipped_bad_box": skipped_bad_box,

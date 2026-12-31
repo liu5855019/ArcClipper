@@ -179,12 +179,14 @@ class _ExportThread(QThread):
         parent=None,
         *,
         mode: str = "direct",
+        sport: str = "table_tennis",
     ) -> None:
         super().__init__(parent)
         self._action_source = Path(action_source)
         self._out_dir = Path(out_dir)
         self._stem = stem
         self._mode = mode
+        self._sport = sport
 
     def run(self) -> None:
         try:
@@ -197,6 +199,7 @@ class _ExportThread(QThread):
                 progress=self.progress.emit,
                 cancelled=self.isInterruptionRequested,
                 mode=self._mode,
+                sport=self._sport,
             )
         except Exception as exc:  # noqa: BLE001 - 通过信号把原因交回界面
             self.failed.emit(f"{type(exc).__name__}: {exc}")
