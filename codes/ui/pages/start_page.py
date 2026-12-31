@@ -125,7 +125,7 @@ class StartPageMixin:
 
         layout.addWidget(_page_header(
             "任务",
-            "确认选区与参数后点『开始任务』；点开始任务时才会创建并保存 task.json。"
+            "确认选区与参数后点『开始任务』"
         ))
         layout.addLayout(self._build_step_bar())
 
@@ -180,14 +180,6 @@ class StartPageMixin:
         row.addWidget(self.video_label, 1)
         layout.addLayout(row)
 
-        hint = _make_selectable(QLabel(
-            "视频已锁定，不能更换。要求固定镜头拍摄；可拖动滑条选帧，"
-            "再拖动 4 个点圈出球员活动区域。"
-        ))
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color:#8c959f; font-size:11px;")
-        layout.addWidget(hint)
-
         self.roi_editor = RoiEditor()
         self.roi_editor.changed.connect(self._on_roi_changed)
         layout.addWidget(self.roi_editor, 1)
@@ -239,11 +231,10 @@ class StartPageMixin:
                 _make_selectable(QLabel(f"{text}：")), row_index, column * 2
             )
             grid.addWidget(add_value(key), row_index, column * 2 + 1)
-        path_row = (len(info_fields) + 1) // 2
-        grid.addWidget(_make_selectable(QLabel("路径：")), path_row, 0)
-        grid.addWidget(add_value("path"), path_row, 1, 1, 3)
-        sport_row = path_row + 1
-        grid.addWidget(_make_selectable(QLabel("运动项目：")), sport_row, 0)
+        sport_row, sport_column = divmod(len(info_fields), 2)
+        grid.addWidget(
+            _make_selectable(QLabel("运动项目：")), sport_row, sport_column * 2
+        )
         self.sport_combo = QComboBox()
         self.sport_combo.setToolTip(
             "运动项目由『开始剪辑』入口决定，进入任务后不可修改；"
@@ -252,27 +243,19 @@ class StartPageMixin:
         for sport in task_store.SPORTS:
             self.sport_combo.addItem(task_store.sport_label(sport), sport)
         self.sport_combo.setEnabled(False)
-        grid.addWidget(self.sport_combo, sport_row, 1, 1, 3)
+        grid.addWidget(self.sport_combo, sport_row, sport_column * 2 + 1)
+        path_row = (len(info_fields) + 1) // 2
+        grid.addWidget(_make_selectable(QLabel("路径：")), path_row, 0)
+        grid.addWidget(add_value("path"), path_row, 1, 1, 3)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         layout.addWidget(info_box)
-
-        out_box = QGroupBox("输出位置")
-        out_layout = QVBoxLayout(out_box)
-        self.out_hint = _make_selectable(QLabel(""))
-        self.out_hint.setWordWrap(True)
-        out_layout.addWidget(self.out_hint)
-        note_out = _make_selectable(QLabel("所有任务统一存到『设置』页配置的输出目录下，每条视频一个子目录。"))
-        note_out.setStyleSheet("color:#6e7781;")
-        out_layout.addWidget(note_out)
-        layout.addWidget(out_box)
 
         params_box = QGroupBox("本视频参数")
         params_layout = QVBoxLayout(params_box)
         note_row = QHBoxLayout()
         self.params_note = _make_selectable(QLabel(
             "默认来自『设置』页的『乒乓球参数模板』；每个视频可以单独修改。"
-            "人物检测 / 动作预测模型使用『设置』页配置的路径。"
         ))
         self.params_note.setStyleSheet("color:#6e7781;")
         self.params_note.setWordWrap(True)
@@ -282,7 +265,7 @@ class StartPageMixin:
         note_row.addWidget(self.template_btn)
         params_layout.addLayout(note_row)
 
-        self.task_params = ParamsPanel()
+        self.task_params = ParamsPanel(show_reset=False)
         self.task_params.changed.connect(self._env_timer.start)
         params_layout.addWidget(self.task_params, 1)
         layout.addWidget(params_box, 1)
@@ -335,7 +318,6 @@ class StartPageMixin:
         if note is not None:
             note.setText(
                 f"默认来自『设置』页的『{label}参数模板』；每个视频可以单独修改。"
-                "人物检测 / 动作预测模型使用『设置』页配置的路径。"
             )
         self._update_edit_banner()
 
@@ -349,15 +331,9 @@ class StartPageMixin:
             return
         label = task_store.sport_label(self._current_sport())
         if self._new_task_editing:
-            banner.setText(
-                f"新任务（{label}）：{self._video.name} · 视频已锁定；"
-                "确认选区和参数后点『开始任务』，此时才会保存 task.json。"
-            )
+            banner.setText(f"新任务（{label}）：{self._video.name}")
         else:
-            banner.setText(
-                f"编辑任务（{label}）：{self._video.name} · 视频地址和运动项目已锁定，"
-                "可修改选区和参数。"
-            )
+            banner.setText(f"编辑任务（{label}）：{self._video.name}")
 
     def _set_task_sport(self, sport: str) -> None:
         normalized = task_store.normalize_sport(sport)
@@ -417,7 +393,6 @@ class StartPageMixin:
             QMessageBox.warning(self, "视频不存在", f"找不到任务对应的视频：\n{video}")
             return
 
-        # 输出根目录统一在『设置』页配置，这里只显示任务目录。
         self._scanned_root = ""
 
         # 先按普通流程载入视频，再锁定视频地址并恢复任务参数。
@@ -557,7 +532,6 @@ class StartPageMixin:
         self._go_step(0)
         self._env_timer.start()
         self._on_roi_changed()
-        self._update_out_hint()
         self._update_actions()
 
     def _clear_video(self) -> None:
@@ -571,7 +545,6 @@ class StartPageMixin:
         self._set_progress(0)
         self._go_step(0)
         self._on_roi_changed()
-        self._update_out_hint()
         self._update_actions()
 
     def _cancel_config(self) -> None:
@@ -627,16 +600,6 @@ class StartPageMixin:
             }
         for key, label in self.info_labels.items():
             label.setText(values.get(key) or "-")
-        self._update_out_hint()
-
-    def _update_out_hint(self) -> None:
-        if not hasattr(self, "out_hint"):
-            return
-        root = Path(self._out_root())
-        if self._video is None:
-            self.out_hint.setText(f"{root}")
-        else:
-            self.out_hint.setText(str(root / self._video.stem))
 
     # ==================================================================
     # 拖拽
@@ -707,7 +670,6 @@ class StartPageMixin:
             self.create_task_btn.setEnabled(not running)
         if hasattr(self, "create_badminton_task_btn"):
             self.create_badminton_task_btn.setEnabled(not running)
-        # 配置页里输出位置统一在『设置』页配置，这里只显示。
         self.template_btn.setEnabled(not running)
         if hasattr(self, "sport_combo"):
             # 运动项目在创建任务时由入口按钮决定，任务内不可编辑。

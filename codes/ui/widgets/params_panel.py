@@ -29,7 +29,13 @@ from codes.ui.core.common import _make_selectable
 class ParamsPanel(QScrollArea):
     changed = Signal()
 
-    def __init__(self, parent=None, sport: str = SPORT_TABLE_TENNIS) -> None:
+    def __init__(
+        self,
+        parent=None,
+        sport: str = SPORT_TABLE_TENNIS,
+        *,
+        show_reset: bool = True,
+    ) -> None:
         super().__init__(parent)
         self._default_sport = normalize_sport(sport)
         self.setWidgetResizable(True)
@@ -37,6 +43,7 @@ class ParamsPanel(QScrollArea):
         # 配置项标题 -> QLabel；用来统一挂悬停注释。
         self.labels: dict[str, QLabel] = {}
         self._editable = True
+        self.reset_btn: QPushButton | None = None
 
         body = QWidget()
         outer = QVBoxLayout(body)
@@ -48,9 +55,10 @@ class ParamsPanel(QScrollArea):
         outer.addWidget(self._build_run())
         outer.addStretch(1)
 
-        self.reset_btn = QPushButton("恢复默认参数")
-        self.reset_btn.clicked.connect(self.reset)
-        outer.addWidget(self.reset_btn)
+        if show_reset:
+            self.reset_btn = QPushButton("恢复默认参数")
+            self.reset_btn.clicked.connect(self.reset)
+            outer.addWidget(self.reset_btn)
 
         self.setWidget(body)
         self.reset()
@@ -152,7 +160,7 @@ class ParamsPanel(QScrollArea):
             self._clip_field_names.append(name)
         self._clip_container = container
         self._clip_outer.addWidget(container)
-        if hasattr(self, "reset_btn"):
+        if self.reset_btn is not None:
             self.set_editable(self._editable)
 
     def _build_run(self) -> QGroupBox:
@@ -186,7 +194,8 @@ class ParamsPanel(QScrollArea):
                 widget.setEnabled(True)
             else:
                 widget.setEnabled(self._editable)
-        self.reset_btn.setEnabled(self._editable)
+        if self.reset_btn is not None:
+            self.reset_btn.setEnabled(self._editable)
 
     def _spin(self, minimum: int, maximum: int, value: int, step: int = 1, suffix: str = "") -> QSpinBox:
         widget = QSpinBox()

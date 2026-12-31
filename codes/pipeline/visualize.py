@@ -16,7 +16,7 @@ import numpy as np
 
 from ..tools.video_utils import h264_quality_args, resolve_h264_encoder
 from .errors import Cancelled
-from .stage_specs import rallies_csv_path
+from .stage_specs import annotated_video_path, rallies_csv_path
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -447,7 +447,7 @@ def render_annotated_video(video_path: str | Path, work: str | Path, stem: str, 
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
 
-    output = work / f"{stem}_4_3_class_frame_vote_annotated.mp4"
+    output = annotated_video_path(work, stem)
     part = output.with_name(output.name + ".part")
     for path in (output, part):
         try:

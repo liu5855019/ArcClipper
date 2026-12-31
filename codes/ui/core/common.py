@@ -42,7 +42,7 @@ STAGE_STATUS_COLORS = {
     "已取消": "#6e7781",
 }
 
-STEP_TITLES = ["1  视频与选区", "2  参数与输出"]
+STEP_TITLES = ["1  视频与选区", "2  参数设置"]
 
 # 新建任务时的默认选区：画面居中、占比 0.8 的四点矩形（左右上下各留 10%）。
 DEFAULT_ROI_MARGIN = 0.1

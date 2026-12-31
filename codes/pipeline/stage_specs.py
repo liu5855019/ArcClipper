@@ -67,7 +67,7 @@ def vote_json_path(work: Path, stem: str) -> Path:
 
 
 def annotated_video_path(work: Path, stem: str) -> Path:
-    return Path(work) / f"{stem}_4_3_class_frame_vote_annotated.mp4"
+    return Path(work) / f"{stem}_annotated.mp4"
 
 
 def merged_video_path(work: Path, stem: str) -> Path:
