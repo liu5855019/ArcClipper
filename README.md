@@ -60,5 +60,7 @@ __乒乓球__ / __羽毛球__ 视频自动剪辑 - Automatic Table Tennis & Badm
 
 
 ## 界面
-![](assets/page_start.png)
-![](assets/page_debug.png)
+![开始剪辑](https://raw.githubusercontent.com/liu5855019/dm-assets/main/ArcClipper/assets/page_start_clipper.png)
+![选择选区](https://raw.githubusercontent.com/liu5855019/dm-assets/main/ArcClipper/assets/page_select_roi.png)
+![分段编辑](https://raw.githubusercontent.com/liu5855019/dm-assets/main/ArcClipper/assets/page_segment_editor.png)
+![标注视频](https://raw.githubusercontent.com/liu5855019/dm-assets/main/ArcClipper/assets/video_annotated.png)
