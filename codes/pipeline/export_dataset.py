@@ -56,7 +56,7 @@ ACTION_ZH = {
     "other": "其他",
 }
 
-# 推荐样本比例（见 docs/action-labeling-rules.md），编辑完成后用来检查分布。
+# 乒乓球推荐样本比例（见 docs/action-labeling-rules-table-tennis.md），编辑完成后用来检查分布。
 # 原 pick_ball 已并入 standup。
 RECOMMENDED_RATIOS = {
     "fire_ball": 0.14,

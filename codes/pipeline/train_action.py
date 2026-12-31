@@ -79,6 +79,7 @@ MIN_CLASS_IMAGES = 2
 # 各运动项目的训练类别集合见 export_dataset.SPORT_ACTIONS（互相独立，不混用）：
 # - 乒乓球保持 5 类（发球、打球、准备打球、站立、其他）；
 # - 羽毛球训练只使用 3 类：打球、站立、其他，推荐占比 34% / 33% / 33%。
+# 标注规则见 docs/action-labeling-rules-table-tennis.md 与 docs/action-labeling-rules-badminton.md。
 SPORT_RECOMMENDED_RATIOS: dict[str, dict[str, float]] = {
     SPORT_TABLE_TENNIS: dict(RECOMMENDED_RATIOS),
     SPORT_BADMINTON: {
